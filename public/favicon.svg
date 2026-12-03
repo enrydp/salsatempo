@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1c1116" />
+      <stop offset="100%" stop-color="#0d080a" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff5a36" />
+      <stop offset="55%" stop-color="#ff2e63" />
+      <stop offset="100%" stop-color="#ffb830" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <circle cx="256" cy="256" r="186" fill="none" stroke="url(#accent)" stroke-width="18" opacity="0.28" />
+  <circle cx="256" cy="256" r="146" fill="none" stroke="url(#accent)" stroke-width="10" stroke-dasharray="28 18" opacity="0.65" />
+  <!-- Stylized rhythm dots (1-2-3 . 5-6-7 .) -->
+  <circle cx="132" cy="376" r="14" fill="#ff5a36" />
+  <circle cx="172" cy="376" r="14" fill="#ff5a36" />
+  <circle cx="212" cy="376" r="14" fill="#ff5a36" />
+  <circle cx="252" cy="376" r="8" fill="#ffffff" opacity="0.25" />
+  <circle cx="292" cy="376" r="14" fill="#ffb830" />
+  <circle cx="332" cy="376" r="14" fill="#ffb830" />
+  <circle cx="372" cy="376" r="14" fill="#ffb830" />
+  <!-- Bold "1" emblem -->
+  <text x="256" y="302" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="210" fill="url(#accent)">1</text>
+</svg>
