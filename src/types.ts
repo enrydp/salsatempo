@@ -2,9 +2,11 @@ export type CountMode = 'on1' | 'on2' | 'all';
 
 export type VoiceLang = 'it' | 'es' | 'en';
 
-export type InputSource = 'mic' | 'practice';
+export type VoiceGender = 'f' | 'm';
 
-export type ListeningState = 'idle' | 'listening' | 'locked' | 'silence' | 'error';
+export type InputSource = 'mic' | 'file' | 'practice';
+
+export type ListeningState = 'idle' | 'listening' | 'locked' | 'silence' | 'analyzing' | 'error';
 
 export interface CountModeInfo {
   id: CountMode;
@@ -75,10 +77,28 @@ export const VOICE_WORDS: Record<VoiceLang, Record<number, string>> = {
   },
 };
 
-export const VOICE_LANG_META: Record<VoiceLang, { label: string; flag: string; speechCode: string }> = {
-  it: { label: 'Italiano', flag: 'IT', speechCode: 'it-IT' },
-  es: { label: 'Español', flag: 'ES', speechCode: 'es-ES' },
-  en: { label: 'English', flag: 'EN', speechCode: 'en-US' },
+export const VOICE_LANG_META: Record<
+  VoiceLang,
+  { label: string; flag: string; speechCode: string; voices: Record<VoiceGender, string> }
+> = {
+  it: {
+    label: 'Italiano',
+    flag: 'IT',
+    speechCode: 'it-IT',
+    voices: { f: 'Isabella', m: 'Giuseppe' },
+  },
+  es: {
+    label: 'Español',
+    flag: 'ES',
+    speechCode: 'es-CU',
+    voices: { f: 'Belkys (Cuba)', m: 'Manuel (Cuba)' },
+  },
+  en: {
+    label: 'English',
+    flag: 'EN',
+    speechCode: 'en-US',
+    voices: { f: 'Ava', m: 'Andrew' },
+  },
 };
 
 export interface EngineSnapshot {
@@ -95,4 +115,10 @@ export interface EngineSnapshot {
   bassLevel: number; // 0..1
   phaseOffsetMs: number;
   errorMessage: string | null;
+  // MP3 / Audio file playback state
+  trackName: string | null;
+  trackDuration: number;
+  trackPosition: number;
+  trackLoading: boolean;
+  playbackRate: number;
 }

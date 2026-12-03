@@ -7,7 +7,8 @@ Web App mobile (PWA) che ascolta la musica salsa dal microfono del telefono e co
   - **On1 (Cubana / LA)**: `1 · 2 · 3 — 5 · 6 · 7` (pausa sul 4 e 8)
   - **On2 (NY / Clásica)**: `2 · 3 — 6 · 7` (pausa su 4-5 e 8-1)
   - **Tutti i tempi**: `1 · 2 · 3 · 4 — 5 · 6 · 7 · 8`
-- **Voci integrate (IT / ES / EN)**: campioni vocali ad alta chiarezza riprodotti via Web Audio API senza latenza (anche sopra i 200 BPM).
+- **Voci HD selezionabili (Donna / Uomo · IT / ES Cuba / EN)**: 48 campioni vocali masterizzati con EQ presenza e riprodotti via Web Audio API senza latenza (anche sopra i 200 BPM).
+- **Modalità Brano MP3 / WAV / M4A**: carica una canzone dal telefono o dal PC, rileva automaticamente BPM e primo battito in locale, rallenta il brano (`0.8×` / `0.9×` / `1×`) per esercitarti e regola indipendentemente il volume di voce e musica.
 - **Ascolto dal microfono (ibrido)**:
   - Rilevamento automatico dei BPM nella fascia salsa (140–225 BPM) e aggancio di fase sul battito.
   - Filtro anti-rientro sulla voce parlata + cancellazione eco hardware (`echoCancellation`).

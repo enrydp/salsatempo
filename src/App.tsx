@@ -1,26 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
+  Disc3,
+  FileAudio,
   Lock,
   Mic,
   Minus,
   Music2,
+  Pause,
+  Play,
   Plus,
   Radio,
   Settings2,
   Square,
   Unlock,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
 import { SalsaEngine } from './audio/salsaEngine';
 import {
   COUNT_MODES,
+  VOICE_LANG_META,
   VOICE_WORDS,
   type CountMode,
   type EngineSnapshot,
   type InputSource,
+  type VoiceGender,
   type VoiceLang,
 } from './types';
 
@@ -38,19 +45,34 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
   bassLevel: 0,
   phaseOffsetMs: 0,
   errorMessage: null,
+  trackName: null,
+  trackDuration: 0,
+  trackPosition: 0,
+  trackLoading: false,
+  playbackRate: 1.0,
 };
+
+function formatTime(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
 
 export default function App() {
   const engineRef = useRef<SalsaEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new SalsaEngine();
   }
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [snap, setSnap] = useState<EngineSnapshot>(INITIAL_SNAPSHOT);
   const [countMode, setCountMode] = useState<CountMode>('on1');
   const [language, setLanguage] = useState<VoiceLang>('it');
+  const [voiceGender, setVoiceGender] = useState<VoiceGender>('f');
   const [source, setSource] = useState<InputSource>('mic');
-  const [voiceVolume, setVoiceVolume] = useState<number>(0.95);
+  const [voiceVolume, setVoiceVolume] = useState<number>(1.0);
+  const [musicVolume, setMusicVolume] = useState<number>(0.72);
   const [claveEnabled, setClaveEnabled] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
 
@@ -65,7 +87,7 @@ export default function App() {
     };
   }, []);
 
-  // Keep phone screen awake while counting/listening
+  // Keep phone screen awake while counting/listening/playing
   useEffect(() => {
     let active = true;
     const acquireWakeLock = async () => {
@@ -78,7 +100,7 @@ export default function App() {
           void lock.release();
         }
       } catch {
-        // WakeLock may fail on battery saver or unsupported browsers
+        // Ignore unsupported wake lock
       }
     };
 
@@ -110,6 +132,7 @@ export default function App() {
   }, [snap.isRunning]);
 
   const modeInfo = COUNT_MODES[countMode];
+  const langMeta = VOICE_LANG_META[language];
 
   const handleModeChange = (mode: CountMode) => {
     setCountMode(mode);
@@ -118,19 +141,52 @@ export default function App() {
 
   const handleLangChange = (lang: VoiceLang) => {
     setLanguage(lang);
-    void engineRef.current?.setLanguage(lang);
+    void engineRef.current?.setLanguage(lang, true);
+  };
+
+  const handleGenderChange = (gender: VoiceGender) => {
+    setVoiceGender(gender);
+    void engineRef.current?.setVoiceGender(gender, true);
   };
 
   const handleSourceChange = (nextSource: InputSource) => {
     setSource(nextSource);
     if (snap.isRunning) {
-      void engineRef.current?.start(nextSource);
+      if (nextSource === 'file' && !snap.trackName) {
+        engineRef.current?.stop();
+      } else {
+        void engineRef.current?.start(nextSource);
+      }
     }
+  };
+
+  const handleFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSource('file');
+    engineRef.current?.setCountMode(countMode);
+    void engineRef.current?.setLanguage(language, false);
+    void engineRef.current?.setVoiceGender(voiceGender, false);
+    engineRef.current?.setVoiceVolume(voiceVolume);
+    engineRef.current?.setMusicVolume(musicVolume);
+    engineRef.current?.setClaveEnabled(claveEnabled);
+    void engineRef.current?.loadAudioFile(file);
+    // Reset input so choosing the same file again still triggers onChange
+    e.target.value = '';
+  };
+
+  const triggerFilePicker = () => {
+    fileInputRef.current?.click();
   };
 
   const handleVolumeChange = (val: number) => {
     setVoiceVolume(val);
     engineRef.current?.setVoiceVolume(val);
+  };
+
+  const handleMusicVolumeChange = (val: number) => {
+    setMusicVolume(val);
+    engineRef.current?.setMusicVolume(val);
   };
 
   const handleToggleClave = () => {
@@ -140,40 +196,53 @@ export default function App() {
   };
 
   const handleStart = () => {
+    if (source === 'file' && !snap.trackName) {
+      triggerFilePicker();
+      return;
+    }
     engineRef.current?.setCountMode(countMode);
-    void engineRef.current?.setLanguage(language);
+    void engineRef.current?.setLanguage(language, false);
+    void engineRef.current?.setVoiceGender(voiceGender, false);
     engineRef.current?.setVoiceVolume(voiceVolume);
+    engineRef.current?.setMusicVolume(musicVolume);
     engineRef.current?.setClaveEnabled(claveEnabled);
     void engineRef.current?.start(source);
   };
 
   const handleStop = () => {
-    engineRef.current?.stop();
+    engineRef.current?.stop(source === 'file');
   };
 
   const statusText = useMemo(() => {
+    if (snap.trackLoading || snap.listeningState === 'analyzing') return 'Analisi ritmo MP3...';
     if (!snap.isRunning) {
-      if (snap.listeningState === 'error') return 'Errore microfono';
+      if (snap.listeningState === 'error') return 'Errore audio';
+      if (source === 'file') return snap.trackName ? 'Brano pronto' : 'Carica un MP3';
       return source === 'mic' ? 'Pronto all\'ascolto' : 'Modalità pratica';
     }
+    if (snap.source === 'file') return 'MP3 sincronizzato';
     if (snap.source === 'practice') return 'Conteggio attivo';
     if (snap.listeningState === 'locked') {
       return snap.bpmLocked ? 'Tempo bloccato' : 'Ritmo agganciato';
     }
     if (snap.listeningState === 'silence') return 'In attesa di musica...';
     return 'Ascolto ritmo...';
-  }, [snap.isRunning, snap.listeningState, snap.source, snap.bpmLocked, source]);
+  }, [snap.isRunning, snap.listeningState, snap.source, snap.bpmLocked, snap.trackLoading, snap.trackName, source]);
 
   const isSecondHalf = snap.currentBeat >= 5;
   const isSpoken = snap.currentBeat > 0 && modeInfo.spokenBeats.includes(snap.currentBeat);
   const currentWord =
-    snap.currentBeat === 0
-      ? source === 'mic'
-        ? 'ASCOLTA'
-        : 'PRATICA'
-      : isSpoken
-        ? VOICE_WORDS[language][snap.currentBeat]
-        : 'PAUSA';
+    snap.trackLoading
+      ? 'ANALISI...'
+      : snap.currentBeat === 0
+        ? source === 'mic'
+          ? 'ASCOLTA'
+          : source === 'file'
+            ? 'MP3'
+            : 'PRATICA'
+        : isSpoken
+          ? VOICE_WORDS[language][snap.currentBeat]
+          : 'PAUSA';
 
   const dialRingClass = useMemo(() => {
     if (!snap.isRunning || snap.currentBeat === 0) return 'dial-ring';
@@ -188,10 +257,23 @@ export default function App() {
   }, [snap.isRunning, snap.currentBeat, isSpoken, isSecondHalf]);
 
   const glowScale = 1 + snap.inputLevel * 0.24 + (isSpoken ? 0.1 : 0);
-  const glowOpacity = snap.isRunning ? Math.min(0.95, 0.22 + snap.inputLevel * 0.55 + (isSpoken ? 0.28 : 0)) : 0.18;
+  const glowOpacity = snap.isRunning
+    ? Math.min(0.95, 0.22 + snap.inputLevel * 0.55 + (isSpoken ? 0.28 : 0))
+    : 0.18;
+
+  const effectiveBpm = source === 'file' ? Math.round(snap.bpm * snap.playbackRate) : snap.bpm;
 
   return (
     <main className="app-shell">
+      {/* Hidden native audio file picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg"
+        style={{ display: 'none' }}
+        onChange={handleFileSelected}
+      />
+
       {/* Top Bar */}
       <header className="top-bar">
         <div className="brand">
@@ -219,6 +301,25 @@ export default function App() {
             ))}
           </div>
 
+          <div className="gender-group" role="group" aria-label="Voce donna o uomo">
+            <button
+              type="button"
+              className={`gender-btn ${voiceGender === 'f' ? 'active' : ''}`}
+              onClick={() => handleGenderChange('f')}
+              title={`Voce Donna (${langMeta.voices.f})`}
+            >
+              F
+            </button>
+            <button
+              type="button"
+              className={`gender-btn ${voiceGender === 'm' ? 'active' : ''}`}
+              onClick={() => handleGenderChange('m')}
+              title={`Voce Uomo (${langMeta.voices.m})`}
+            >
+              M
+            </button>
+          </div>
+
           <button
             type="button"
             className={`icon-btn ${claveEnabled ? 'active' : ''}`}
@@ -226,7 +327,7 @@ export default function App() {
             aria-label="Attiva click clave"
             title={claveEnabled ? 'Click Clave attivo' : 'Attiva click Clave'}
           >
-            <Music2 size={16} />
+            <Music2 size={15} />
           </button>
 
           <button
@@ -234,9 +335,9 @@ export default function App() {
             className="icon-btn"
             onClick={() => setSettingsOpen(true)}
             aria-label="Impostazioni"
-            title="Impostazioni e guida"
+            title="Impostazioni, voci e guida"
           >
-            <Settings2 size={17} />
+            <Settings2 size={16} />
           </button>
         </div>
       </header>
@@ -287,12 +388,8 @@ export default function App() {
             <span className="dial-word">{currentWord}</span>
             <span className="dial-hint">
               {snap.isRunning && snap.source === 'mic' && snap.listeningState === 'listening'
-                ? 'Premi "Segna 1" sul primo battito'
-                : modeInfo.shortLabel === 'On2'
-                  ? 'Stile On2 (2-3, 6-7)'
-                  : modeInfo.shortLabel === 'On1'
-                    ? 'Stile On1 (1-2-3, 5-6-7)'
-                    : 'Tutti gli 8 tempi'}
+                ? 'Tocca "Segna 1" sul primo battito'
+                : `${langMeta.voices[voiceGender]} · ${modeInfo.shortLabel}`}
             </span>
           </div>
         </div>
@@ -334,6 +431,68 @@ export default function App() {
         </div>
       </section>
 
+      {/* MP3 Track Bar (visible when MP3 source is active) */}
+      {source === 'file' && (
+        <section>
+          {!snap.trackName ? (
+            <button type="button" className="track-empty" onClick={triggerFilePicker}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <FileAudio size={20} color="#ffb830" />
+                <div>
+                  <div className="track-empty-title">Scegli una salsa MP3 / WAV / M4A</div>
+                  <div className="track-empty-sub">Analizza BPM e sincronizza la voce in locale</div>
+                </div>
+              </div>
+              <Upload size={17} color="#ffb830" />
+            </button>
+          ) : (
+            <div className="track-card">
+              <div className="track-top">
+                <Disc3 size={15} color="#ffb830" style={{ flexShrink: 0 }} />
+                <span className="track-title" title={snap.trackName}>
+                  {snap.trackName}
+                </span>
+
+                <div className="speed-pills" title="Velocità riproduzione per esercitarti">
+                  {[0.8, 0.9, 1.0].map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      className={`speed-btn ${Math.abs(snap.playbackRate - rate) < 0.01 ? 'active' : ''}`}
+                      onClick={() => engineRef.current?.setPlaybackRate(rate)}
+                    >
+                      {rate === 1 ? '1×' : `${rate}×`}
+                    </button>
+                  ))}
+                </div>
+
+                <button type="button" className="track-change-btn" onClick={triggerFilePicker}>
+                  <Upload size={11} />
+                  Cambia
+                </button>
+              </div>
+
+              <div className="scrubber-row">
+                <span className="time-label">{formatTime(snap.trackPosition)}</span>
+                <input
+                  type="range"
+                  className="scrubber"
+                  min={0}
+                  max={Math.max(1, snap.trackDuration)}
+                  step={0.25}
+                  value={snap.trackPosition}
+                  onChange={(e) => engineRef.current?.seekTrack(parseFloat(e.target.value))}
+                  aria-label="Posizione brano"
+                />
+                <span className="time-label" style={{ textAlign: 'right' }}>
+                  {formatTime(snap.trackDuration)}
+                </span>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* BPM & Input Source Controls */}
       <section className="tempo-card">
         <div className="tempo-top">
@@ -347,7 +506,7 @@ export default function App() {
               <Minus size={16} />
             </button>
             <div className="bpm-readout">
-              <div className="bpm-value">{snap.bpm}</div>
+              <div className="bpm-value">{effectiveBpm}</div>
               <div className="bpm-unit">BPM</div>
             </div>
             <button
@@ -389,7 +548,15 @@ export default function App() {
               onClick={() => handleSourceChange('mic')}
             >
               <Mic size={12} />
-              Microfono
+              Mic
+            </button>
+            <button
+              type="button"
+              className={`source-opt ${source === 'file' ? 'active' : ''}`}
+              onClick={() => handleSourceChange('file')}
+            >
+              <FileAudio size={12} />
+              MP3
             </button>
             <button
               type="button"
@@ -401,12 +568,12 @@ export default function App() {
             </button>
           </div>
 
-          <div className="mic-meter" title="Livello audio microfono">
-            <span>{source === 'mic' ? 'Mic' : 'Off'}</span>
+          <div className="mic-meter" title="Livello audio">
+            <span>{source === 'practice' ? 'Off' : 'Audio'}</span>
             <div className="meter-bar">
               <div
                 className="meter-fill"
-                style={{ width: `${Math.round((source === 'mic' ? snap.inputLevel : 0) * 100)}%` }}
+                style={{ width: `${Math.round((source === 'practice' ? 0 : snap.inputLevel) * 100)}%` }}
               />
             </div>
           </div>
@@ -416,9 +583,35 @@ export default function App() {
       {/* Bottom Action Dock */}
       <section className="action-dock">
         {!snap.isRunning ? (
-          <button type="button" className="primary-cta" onClick={handleStart}>
-            {source === 'mic' ? <Mic size={22} /> : <Radio size={22} />}
-            {source === 'mic' ? 'ASCOLTA SALSA' : 'AVVIA CONTEGGIO'}
+          <button
+            type="button"
+            className="primary-cta"
+            onClick={handleStart}
+            disabled={snap.trackLoading}
+          >
+            {source === 'mic' ? (
+              <>
+                <Mic size={22} />
+                ASCOLTA SALSA
+              </>
+            ) : source === 'file' ? (
+              snap.trackName ? (
+                <>
+                  <Play size={22} fill="currentColor" />
+                  {snap.trackPosition > 1 ? 'RIPRENDI BRANO' : 'AVVIA BRANO'}
+                </>
+              ) : (
+                <>
+                  <Upload size={22} />
+                  CARICA BRANO MP3
+                </>
+              )
+            ) : (
+              <>
+                <Radio size={22} />
+                AVVIA CONTEGGIO
+              </>
+            )}
           </button>
         ) : (
           <>
@@ -462,21 +655,26 @@ export default function App() {
                 <span className="fine-sub">Ritarda</span>
               </button>
 
-              <button type="button" className="fine-btn stop" onClick={handleStop} aria-label="Ferma">
-                <Square size={15} fill="currentColor" />
-                <span>Stop</span>
+              <button
+                type="button"
+                className="fine-btn stop"
+                onClick={handleStop}
+                aria-label={source === 'file' ? 'Pausa' : 'Ferma'}
+              >
+                {source === 'file' ? <Pause size={15} fill="currentColor" /> : <Square size={15} fill="currentColor" />}
+                <span>{source === 'file' ? 'Pausa' : 'Stop'}</span>
               </button>
             </div>
           </>
         )}
       </section>
 
-      {/* Settings & Dancer Guide Sheet */}
+      {/* Settings & Voice Picker Sheet */}
       {settingsOpen && (
         <div className="sheet-backdrop" onClick={() => setSettingsOpen(false)}>
           <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-header">
-              <span className="sheet-title">Impostazioni &amp; Guida</span>
+              <span className="sheet-title">Voce, Audio &amp; Guida</span>
               <button
                 type="button"
                 className="icon-btn"
@@ -487,21 +685,64 @@ export default function App() {
               </button>
             </div>
 
+            {/* Voice Selection with Studio Mastered Names */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span className="setting-label" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Voce Contatempo ({langMeta.label}) — tocca per ascoltare l&apos;anteprima
+              </span>
+              <div className="voice-picker-grid">
+                <button
+                  type="button"
+                  className={`voice-choice ${voiceGender === 'f' ? 'active' : ''}`}
+                  onClick={() => handleGenderChange('f')}
+                >
+                  <span className="voice-choice-title">Voce Donna</span>
+                  <span className="voice-choice-sub">{langMeta.voices.f} · HD</span>
+                </button>
+                <button
+                  type="button"
+                  className={`voice-choice ${voiceGender === 'm' ? 'active' : ''}`}
+                  onClick={() => handleGenderChange('m')}
+                >
+                  <span className="voice-choice-title">Voce Uomo</span>
+                  <span className="voice-choice-sub">{langMeta.voices.m} · HD</span>
+                </button>
+              </div>
+            </div>
+
             <div className="setting-row">
               <div className="setting-info">
                 <span className="setting-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Volume2 size={15} /> Volume voce ({Math.round(voiceVolume * 100)}%)
                 </span>
-                <span className="setting-desc">Regola la voce rispetto alla musica in sala</span>
+                <span className="setting-desc">Bilancia la voce che conta i tempi</span>
               </div>
               <input
                 type="range"
                 className="slider"
                 min={0}
-                max={1.2}
+                max={1.25}
                 step={0.05}
                 value={voiceVolume}
                 onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <span className="setting-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <FileAudio size={15} /> Volume musica MP3 ({Math.round(musicVolume * 100)}%)
+                </span>
+                <span className="setting-desc">Abbassa leggermente il brano per sentire meglio la voce</span>
+              </div>
+              <input
+                type="range"
+                className="slider"
+                min={0}
+                max={1.0}
+                step={0.05}
+                value={musicVolume}
+                onChange={(e) => handleMusicVolumeChange(parseFloat(e.target.value))}
               />
             </div>
 
@@ -521,19 +762,13 @@ export default function App() {
             </div>
 
             <div className="tips-box">
-              <strong>Come ottenere il massimo sulla musica Salsa:</strong>
+              <strong>Consigli rapidi per la Salsa:</strong>
               <ul>
                 <li>
-                  Premi <strong>ASCOLTA SALSA</strong>: l&apos;app rileva automaticamente i BPM (140–225) e aggancia il battito dal microfono.
+                  <strong>Modalità MP3:</strong> carica una tua canzone salsa per avere rilevamento BPM ultra-preciso, rallentatore <strong>0.8× / 0.9×</strong> e sincronizzazione perfetta anche saltando avanti nel brano.
                 </li>
                 <li>
-                  Se il brano parte a metà frase, tocca <strong>SEGNA 1</strong> sul primo battito (oppure <strong>1 ↔ 5</strong> se è invertito di mezza battuta).
-                </li>
-                <li>
-                  Una volta agganciata la canzone, puoi toccare <strong>Auto → Fisso</strong> così pause musicali o chiacchiere non spostano il tempo!
-                </li>
-                <li>
-                  <strong>Consiglio pro:</strong> con un auricolare singolo all&apos;orecchio il microfono ascolta solo la musica della sala senza rientro della voce.
+                  <strong>Segna 1 &amp; 1 ↔ 5:</strong> tocca <strong>SEGNA 1</strong> sul primo battito della canzone (o <strong>1 ↔ 5</strong> se è invertito di mezza battuta) — resta salvato su tutto il brano!
                 </li>
               </ul>
             </div>

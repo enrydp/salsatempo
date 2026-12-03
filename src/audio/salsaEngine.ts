@@ -4,8 +4,10 @@ import {
   type EngineSnapshot,
   type InputSource,
   type ListeningState,
+  type VoiceGender,
   type VoiceLang,
 } from '../types';
+import { analyzeAudioBuffer } from './offlineAnalyzer';
 import { SalsaBeatTracker } from './salsaBeatTracker';
 import { VoiceBank } from './voiceBank';
 
@@ -13,7 +15,7 @@ type SnapshotListener = (snapshot: EngineSnapshot) => void;
 
 const LOOKAHEAD_SEC = 0.085;
 const SCHEDULER_INTERVAL_MS = 22;
-const ANALYSIS_INTERVAL_MS = 18;
+const ANALYSIS_INTERVAL_MS = 20;
 const MIN_USER_BPM = 100;
 const MAX_USER_BPM = 240;
 
@@ -25,6 +27,23 @@ export class SalsaEngine {
   private tracker: SalsaBeatTracker | null = null;
   private voiceBank = new VoiceBank();
 
+  // MP3 / Audio file playback nodes & state
+  private trackBuffer: AudioBuffer | null = null;
+  private trackSourceNode: AudioBufferSourceNode | null = null;
+  private trackGainNode: GainNode | null = null;
+  private trackAnalyser: AnalyserNode | null = null;
+  private trackTimeData: Uint8Array<ArrayBuffer> | null = null;
+  private trackName: string | null = null;
+  private trackDuration = 0;
+  private trackStartCtxTime = 0;
+  private trackStartOffsetSec = 0;
+  private trackPosition = 0;
+  private trackLoading = false;
+  private playbackRate = 1.0;
+  private musicVolume = 0.72;
+  private beatOneAnchorSec = 0;
+  private lastScheduledTrackBeatIndex = -999999;
+
   private schedulerTimer: number | null = null;
   private analysisTimer: number | null = null;
   private uiTimers: number[] = [];
@@ -34,7 +53,8 @@ export class SalsaEngine {
   private listeningState: ListeningState = 'idle';
   private countMode: CountMode = 'on1';
   private language: VoiceLang = 'it';
-  private voiceVolume = 0.95;
+  private voiceGender: VoiceGender = 'f';
+  private voiceVolume = 1.0;
   private claveEnabled = false;
 
   private bpm = 178;
@@ -80,6 +100,11 @@ export class SalsaEngine {
       bassLevel: this.bassLevel,
       phaseOffsetMs: this.phaseOffsetMs,
       errorMessage: this.errorMessage,
+      trackName: this.trackName,
+      trackDuration: this.trackDuration,
+      trackPosition: this.trackPosition,
+      trackLoading: this.trackLoading,
+      playbackRate: this.playbackRate,
     };
   }
 
@@ -90,7 +115,8 @@ export class SalsaEngine {
 
   private async ensureAudioContext(): Promise<AudioContext> {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
     }
     if (this.ctx.state === 'suspended') {
@@ -99,10 +125,25 @@ export class SalsaEngine {
     return this.ctx;
   }
 
-  async setLanguage(lang: VoiceLang): Promise<void> {
+  async setLanguage(lang: VoiceLang, previewIfIdle = false): Promise<void> {
     this.language = lang;
-    if (this.ctx) {
-      void this.voiceBank.preloadLanguage(this.ctx, lang);
+    if (previewIfIdle && !this.isRunning) {
+      const ctx = await this.ensureAudioContext();
+      void this.voiceBank.previewVoice(ctx, this.language, this.voiceGender, this.voiceVolume);
+      void this.voiceBank.preloadVoice(ctx, this.language, this.voiceGender);
+    } else if (this.ctx) {
+      void this.voiceBank.preloadVoice(this.ctx, this.language, this.voiceGender);
+    }
+  }
+
+  async setVoiceGender(gender: VoiceGender, previewIfIdle = true): Promise<void> {
+    this.voiceGender = gender;
+    if (previewIfIdle && !this.isRunning) {
+      const ctx = await this.ensureAudioContext();
+      void this.voiceBank.previewVoice(ctx, this.language, this.voiceGender, this.voiceVolume);
+      void this.voiceBank.preloadVoice(ctx, this.language, this.voiceGender);
+    } else if (this.ctx) {
+      void this.voiceBank.preloadVoice(this.ctx, this.language, this.voiceGender);
     }
   }
 
@@ -112,7 +153,14 @@ export class SalsaEngine {
   }
 
   setVoiceVolume(volume: number): void {
-    this.voiceVolume = Math.max(0, Math.min(1.2, volume));
+    this.voiceVolume = Math.max(0, Math.min(1.25, volume));
+  }
+
+  setMusicVolume(volume: number): void {
+    this.musicVolume = Math.max(0, Math.min(1.0, volume));
+    if (this.trackGainNode && this.ctx) {
+      this.trackGainNode.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.03);
+    }
   }
 
   setClaveEnabled(enabled: boolean): void {
@@ -120,7 +168,17 @@ export class SalsaEngine {
   }
 
   setBpm(newBpm: number, lock = true): void {
-    this.bpm = Math.max(MIN_USER_BPM, Math.min(MAX_USER_BPM, newBpm));
+    const clamped = Math.max(MIN_USER_BPM, Math.min(MAX_USER_BPM, newBpm));
+    if (this.source === 'file' && this.isRunning && this.ctx) {
+      // Keep current beat aligned to song position when nudging BPM manually
+      const songNow = this.getCurrentTrackPosition(this.ctx.currentTime);
+      const oldPeriod = 60 / this.bpm;
+      const beatsElapsed = (songNow - this.beatOneAnchorSec) / oldPeriod;
+      const newPeriod = 60 / clamped;
+      this.beatOneAnchorSec = songNow - beatsElapsed * newPeriod;
+      this.lastScheduledTrackBeatIndex = Math.floor((songNow - this.beatOneAnchorSec) / newPeriod);
+    }
+    this.bpm = clamped;
     if (lock) {
       this.bpmLocked = true;
     }
@@ -136,8 +194,164 @@ export class SalsaEngine {
     this.emit();
   }
 
-  async start(source: InputSource): Promise<void> {
+  /**
+   * Loads an MP3/WAV/M4A file locally in browser memory, analyzes its Salsa BPM & Beat-1 anchor,
+   * and starts synchronized playback + voice counting immediately.
+   */
+  async loadAudioFile(file: File): Promise<void> {
     this.stop();
+    this.source = 'file';
+    this.errorMessage = null;
+    this.trackLoading = true;
+    this.listeningState = 'analyzing';
+    this.trackName = file.name.replace(/\.[^.]+$/, '');
+    this.trackPosition = 0;
+    this.emit();
+
+    try {
+      const ctx = await this.ensureAudioContext();
+      const [arrayBuf] = await Promise.all([
+        file.arrayBuffer(),
+        this.voiceBank.preloadVoice(ctx, this.language, this.voiceGender),
+      ]);
+
+      const decoded = await ctx.decodeAudioData(arrayBuf);
+      const analysis = analyzeAudioBuffer(decoded);
+
+      this.trackBuffer = decoded;
+      this.trackDuration = decoded.duration;
+      this.trackStartOffsetSec = 0;
+      this.trackPosition = 0;
+      this.bpm = analysis.bpm;
+      this.detectedBpm = analysis.bpm;
+      this.confidence = analysis.confidence;
+      this.beatOneAnchorSec = analysis.beatOneAnchorSec;
+      this.bpmLocked = true;
+      this.trackLoading = false;
+      this.emit();
+
+      // Start playback right away!
+      await this.start('file');
+    } catch (err) {
+      this.trackLoading = false;
+      this.listeningState = 'error';
+      this.errorMessage =
+        err instanceof Error
+          ? `Impossibile leggere il file audio: ${err.message}`
+          : 'Formato audio non supportato dal browser. Prova con un file MP3, WAV o M4A.';
+      this.emit();
+    }
+  }
+
+  private getCurrentTrackPosition(ctxNow: number): number {
+    if (!this.isRunning || this.source !== 'file') return this.trackStartOffsetSec;
+    const pos = this.trackStartOffsetSec + (ctxNow - this.trackStartCtxTime) * this.playbackRate;
+    return Math.max(0, Math.min(this.trackDuration, pos));
+  }
+
+  private startTrackBufferAt(ctx: AudioContext, offsetSec: number): void {
+    this.stopTrackSourceOnly();
+    if (!this.trackBuffer) return;
+
+    const safeOffset = Math.max(0, Math.min(this.trackBuffer.duration - 0.05, offsetSec));
+    const srcNode = ctx.createBufferSource();
+    srcNode.buffer = this.trackBuffer;
+    srcNode.playbackRate.setValueAtTime(this.playbackRate, ctx.currentTime);
+
+    const gainNode = ctx.createGain();
+    gainNode.gain.setValueAtTime(this.musicVolume, ctx.currentTime);
+
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.25;
+    this.trackTimeData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+
+    srcNode.connect(gainNode);
+    gainNode.connect(analyser);
+    analyser.connect(ctx.destination);
+
+    const startAt = ctx.currentTime + 0.03;
+    this.trackStartCtxTime = startAt;
+    this.trackStartOffsetSec = safeOffset;
+    this.trackPosition = safeOffset;
+
+    const period = 60 / this.bpm;
+    this.lastScheduledTrackBeatIndex = Math.floor((safeOffset - this.beatOneAnchorSec) / period) - 1;
+
+    srcNode.onended = () => {
+      // Only handle natural end-of-song (not manual stop/seek)
+      if (this.trackSourceNode === srcNode && this.isRunning && this.source === 'file') {
+        this.stop();
+        this.trackStartOffsetSec = 0;
+        this.trackPosition = 0;
+        this.emit();
+      }
+    };
+
+    srcNode.start(startAt, safeOffset);
+    this.trackSourceNode = srcNode;
+    this.trackGainNode = gainNode;
+    this.trackAnalyser = analyser;
+  }
+
+  private stopTrackSourceOnly(): void {
+    if (this.trackSourceNode) {
+      const old = this.trackSourceNode;
+      this.trackSourceNode = null;
+      old.onended = null;
+      try {
+        old.stop();
+        old.disconnect();
+      } catch {
+        // ignore already stopped
+      }
+    }
+    if (this.trackGainNode) {
+      try {
+        this.trackGainNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.trackGainNode = null;
+    }
+    if (this.trackAnalyser) {
+      try {
+        this.trackAnalyser.disconnect();
+      } catch {
+        // ignore
+      }
+      this.trackAnalyser = null;
+    }
+  }
+
+  seekTrack(seconds: number): void {
+    if (!this.trackBuffer) return;
+    const clamped = Math.max(0, Math.min(this.trackDuration - 0.05, seconds));
+    this.trackStartOffsetSec = clamped;
+    this.trackPosition = clamped;
+
+    if (this.isRunning && this.source === 'file' && this.ctx) {
+      this.clearUiTimers();
+      this.startTrackBufferAt(this.ctx, clamped);
+    }
+    this.emit();
+  }
+
+  setPlaybackRate(rate: number): void {
+    const clamped = Math.max(0.75, Math.min(1.15, rate));
+    if (this.isRunning && this.source === 'file' && this.ctx) {
+      const currentPos = this.getCurrentTrackPosition(this.ctx.currentTime);
+      this.playbackRate = clamped;
+      this.clearUiTimers();
+      this.startTrackBufferAt(this.ctx, currentPos);
+    } else {
+      this.playbackRate = clamped;
+    }
+    this.emit();
+  }
+
+  async start(source: InputSource): Promise<void> {
+    this.stop(source === 'file'); // Preserve track position if resuming file
     this.errorMessage = null;
     this.source = source;
     this.userMarkedOne = false;
@@ -146,12 +360,7 @@ export class SalsaEngine {
 
     try {
       const ctx = await this.ensureAudioContext();
-      // Preload active language voice samples immediately (non-blocking if already cached)
-      await this.voiceBank.preloadLanguage(ctx, this.language);
-      // Preload other languages quietly in background
-      (['it', 'es', 'en'] as VoiceLang[]).forEach((l) => {
-        if (l !== this.language) void this.voiceBank.preloadLanguage(ctx, l);
-      });
+      await this.voiceBank.preloadVoice(ctx, this.language, this.voiceGender);
 
       if (source === 'mic') {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -161,7 +370,6 @@ export class SalsaEngine {
         }
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
-            // Hardware AEC prevents our spoken voice from feeding back into beat detection!
             echoCancellation: true,
             noiseSuppression: false,
             autoGainControl: false,
@@ -177,6 +385,14 @@ export class SalsaEngine {
         this.tracker = new SalsaBeatTracker(this.analyser, ctx.sampleRate);
         this.tracker.reset(ctx.currentTime);
         this.listeningState = 'listening';
+      } else if (source === 'file') {
+        if (!this.trackBuffer) {
+          this.listeningState = 'idle';
+          this.emit();
+          return;
+        }
+        this.listeningState = 'locked';
+        this.startTrackBufferAt(ctx, this.trackStartOffsetSec);
       } else {
         this.listeningState = 'locked';
       }
@@ -187,7 +403,9 @@ export class SalsaEngine {
 
       this.schedulerTimer = window.setInterval(() => this.runScheduler(), SCHEDULER_INTERVAL_MS);
       if (source === 'mic') {
-        this.analysisTimer = window.setInterval(() => this.runAnalysis(), ANALYSIS_INTERVAL_MS);
+        this.analysisTimer = window.setInterval(() => this.runMicAnalysis(), ANALYSIS_INTERVAL_MS);
+      } else if (source === 'file') {
+        this.analysisTimer = window.setInterval(() => this.runFileMeterTick(), 50);
       }
       this.emit();
     } catch (err) {
@@ -202,7 +420,12 @@ export class SalsaEngine {
     }
   }
 
-  stop(): void {
+  stop(preserveTrackPosition = false): void {
+    if (this.source === 'file' && this.isRunning && this.ctx && preserveTrackPosition) {
+      this.trackStartOffsetSec = this.getCurrentTrackPosition(this.ctx.currentTime);
+      this.trackPosition = this.trackStartOffsetSec;
+    }
+
     if (this.schedulerTimer !== null) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
@@ -211,8 +434,8 @@ export class SalsaEngine {
       clearInterval(this.analysisTimer);
       this.analysisTimer = null;
     }
-    this.uiTimers.forEach((id) => clearTimeout(id));
-    this.uiTimers = [];
+    this.clearUiTimers();
+    this.stopTrackSourceOnly();
 
     if (this.micSource) {
       try {
@@ -241,13 +464,20 @@ export class SalsaEngine {
     this.isSpokenBeat = false;
     this.inputLevel = 0;
     this.bassLevel = 0;
-    this.confidence = 0;
-    this.detectedBpm = null;
+    if (this.source !== 'file') {
+      this.confidence = 0;
+      this.detectedBpm = null;
+    }
     this.emit();
   }
 
+  private clearUiTimers(): void {
+    this.uiTimers.forEach((id) => clearTimeout(id));
+    this.uiTimers = [];
+  }
+
   /**
-   * "SEGNA 1" — Instantly snaps beat 1 to NOW and speaks "Uno" immediately if spoken in current mode.
+   * "SEGNA 1" — Instantly snaps beat 1 to NOW (and persists the exact Beat 1 anchor for MP3 seeking).
    */
   markBeatOne(): void {
     if (!this.isRunning || !this.ctx) return;
@@ -256,8 +486,17 @@ export class SalsaEngine {
     this.userMarkedOne = true;
     this.autoOneApplied = true;
     this.phaseOffsetMs = 0;
+    this.clearUiTimers();
 
-    // If user taps "Segna 1" twice cleanly on an 8-beat phrase (2.1s - 3.6s), optionally refine BPM
+    if (this.source === 'file') {
+      const songNow = this.getCurrentTrackPosition(now);
+      this.beatOneAnchorSec = songNow;
+      this.lastScheduledTrackBeatIndex = 0;
+      this.triggerBeat(1, now + 0.004, this.bpm * this.playbackRate);
+      this.emit();
+      return;
+    }
+
     if (this.lastMarkOneTime > 0) {
       const phraseSec = now - this.lastMarkOneTime;
       if (phraseSec >= 2.0 && phraseSec <= 3.7) {
@@ -269,13 +508,8 @@ export class SalsaEngine {
     }
     this.lastMarkOneTime = now;
 
-    // Clear queued UI highlights from previous beat grid
-    this.uiTimers.forEach((id) => clearTimeout(id));
-    this.uiTimers = [];
-
-    // Trigger beat 1 right now
-    this.triggerBeat(1, now + 0.004);
-    this.nextBeatIndex = 1; // Next scheduled beat will be 2
+    this.triggerBeat(1, now + 0.004, this.bpm);
+    this.nextBeatIndex = 1;
     this.nextBeatTime = now + 60 / this.bpm;
     if (this.listeningState === 'listening' || this.listeningState === 'silence') {
       this.listeningState = 'locked';
@@ -288,6 +522,19 @@ export class SalsaEngine {
    */
   flipOneFive(): void {
     if (!this.isRunning) return;
+
+    if (this.source === 'file' && this.ctx) {
+      const period = 60 / this.bpm;
+      this.beatOneAnchorSec += 4 * period;
+      const songNow = this.getCurrentTrackPosition(this.ctx.currentTime);
+      this.lastScheduledTrackBeatIndex = Math.floor((songNow - this.beatOneAnchorSec) / period);
+      if (this.currentBeat >= 1) {
+        this.currentBeat = ((this.currentBeat - 1 + 4) % 8) + 1;
+      }
+      this.emit();
+      return;
+    }
+
     this.nextBeatIndex = (this.nextBeatIndex + 4) % 8;
     if (this.currentBeat >= 1) {
       this.currentBeat = ((this.currentBeat - 1 + 4) % 8) + 1;
@@ -301,6 +548,16 @@ export class SalsaEngine {
    */
   nudgePhase(deltaMs: number): void {
     if (!this.isRunning || !this.ctx) return;
+
+    if (this.source === 'file') {
+      this.beatOneAnchorSec += (deltaMs / 1000) * this.playbackRate;
+      const songNow = this.getCurrentTrackPosition(this.ctx.currentTime);
+      this.lastScheduledTrackBeatIndex = Math.floor((songNow - this.beatOneAnchorSec) / (60 / this.bpm));
+      this.phaseOffsetMs += deltaMs;
+      this.emit();
+      return;
+    }
+
     const deltaSec = deltaMs / 1000;
     this.nextBeatTime = Math.max(this.ctx.currentTime + 0.01, this.nextBeatTime + deltaSec);
     this.phaseOffsetMs += deltaMs;
@@ -328,21 +585,36 @@ export class SalsaEngine {
       const avgMs = sum / (this.tapTimestamps.length - 1);
       if (avgMs > 220 && avgMs < 1100) {
         let tappedBpm = 60000 / avgMs;
-        // If user taps slow half-time pulse (<105 BPM), double into salsa 8-count range
         if (tappedBpm < 105) {
           tappedBpm *= 2;
         }
-        this.bpm = Math.max(MIN_USER_BPM, Math.min(MAX_USER_BPM, tappedBpm));
-        this.bpmLocked = true;
-        if (this.isRunning && this.ctx) {
+        this.setBpm(tappedBpm, true);
+        if (this.isRunning && this.source !== 'file' && this.ctx) {
           this.nextBeatTime = this.ctx.currentTime + 60 / this.bpm;
         }
-        this.emit();
       }
     }
   }
 
-  private runAnalysis(): void {
+  private runFileMeterTick(): void {
+    if (!this.isRunning || this.source !== 'file' || !this.ctx) return;
+    this.trackPosition = this.getCurrentTrackPosition(this.ctx.currentTime);
+
+    if (this.trackAnalyser && this.trackTimeData) {
+      this.trackAnalyser.getByteTimeDomainData(this.trackTimeData);
+      let sumSq = 0;
+      for (let i = 0; i < this.trackTimeData.length; i++) {
+        const v = (this.trackTimeData[i] - 128) / 128;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / this.trackTimeData.length);
+      this.inputLevel = this.inputLevel * 0.65 + Math.min(1, rms * 3.8) * 0.35;
+    }
+
+    this.emit();
+  }
+
+  private runMicAnalysis(): void {
     if (!this.isRunning || !this.ctx || !this.analyser || !this.tracker) return;
     const now = this.ctx.currentTime;
     const res = this.tracker.processFrame(this.analyser, now, this.bpm);
@@ -357,37 +629,29 @@ export class SalsaEngine {
         this.listeningState = 'silence';
       }
     } else {
-      // Update tempo when Auto-BPM is active
       if (!this.bpmLocked && res.estimatedBpm !== null && res.confidence > 0.25) {
         const diff = Math.abs(res.estimatedBpm - this.bpm);
-        // Smooth tempo tracking; jump quicker if still acquiring
         const alpha = this.listeningState === 'listening' ? 0.28 : diff > 8 ? 0.14 : 0.08;
         this.bpm = this.bpm * (1 - alpha) + res.estimatedBpm * alpha;
       }
 
-      // Transition from listening -> locked once confident
       if (this.listeningState !== 'locked' && res.confidence >= 0.34) {
         this.listeningState = 'locked';
-        // Apply automatic best guess for beat 1 once on initial lock
         if (!this.userMarkedOne && !this.autoOneApplied) {
           const bestSlot = this.tracker.estimateBestBeatOneSlot(this.nextBeatTime, this.bpm);
-          // Align beat 1 to the detected strongest bar slot
-          this.nextBeatIndex = ((this.nextBeatIndex - bestSlot) % 8 + 8) % 8;
+          this.nextBeatIndex = (((this.nextBeatIndex - bestSlot) % 8) + 8) % 8;
           this.autoOneApplied = true;
         }
       } else if (this.listeningState === 'silence') {
         this.listeningState = this.userMarkedOne ? 'locked' : 'listening';
       }
 
-      // Phase-Locked Loop (PLL): gently pull beat grid onto real percussion onsets
       if (!this.bpmLocked && res.onsetDetected) {
         const period = 60 / this.bpm;
-        // Distance from current time to nearest beat boundary
         let err = now - this.nextBeatTime;
         while (err < -period / 2) err += period;
         while (err > period / 2) err -= period;
 
-        // Only pull when error is reasonable (ignore syncopated off-beats near +/- period/2)
         if (Math.abs(err) < period * 0.32) {
           const pllGain = this.listeningState === 'locked' ? 0.065 : 0.18;
           const correction = err * pllGain * (0.6 + 0.4 * res.onsetStrength);
@@ -403,9 +667,37 @@ export class SalsaEngine {
     if (!this.isRunning || !this.ctx) return;
 
     const now = this.ctx.currentTime;
+
+    // Sample-accurate MP3 file beat grid scheduling
+    if (this.source === 'file') {
+      if (!this.trackBuffer) return;
+      const songNow = this.getCurrentTrackPosition(now);
+      const songHorizon = songNow + LOOKAHEAD_SEC * this.playbackRate;
+      const period = 60 / Math.max(MIN_USER_BPM, this.bpm);
+
+      let k = Math.max(
+        this.lastScheduledTrackBeatIndex + 1,
+        Math.ceil((songNow - this.beatOneAnchorSec - 0.004) / period)
+      );
+
+      while (true) {
+        const beatSongTime = this.beatOneAnchorSec + k * period;
+        if (beatSongTime > songHorizon || beatSongTime >= this.trackBuffer.duration) break;
+        const audioWhen = Math.max(
+          now + 0.002,
+          this.trackStartCtxTime + (beatSongTime - this.trackStartOffsetSec) / this.playbackRate
+        );
+        const beatNumber = (((k % 8) + 8) % 8) + 1;
+        this.triggerBeat(beatNumber, audioWhen, this.bpm * this.playbackRate);
+        this.lastScheduledTrackBeatIndex = k;
+        k++;
+      }
+      return;
+    }
+
+    // Mic & Practice mode beat scheduling
     const period = 60 / Math.max(MIN_USER_BPM, this.bpm);
 
-    // Guard against tab-sleep catch-up bursts
     if (this.nextBeatTime < now - period * 1.5) {
       this.nextBeatTime = now + 0.03;
     }
@@ -419,9 +711,8 @@ export class SalsaEngine {
         this.bpmLocked;
 
       if (shouldSpeakAudio) {
-        this.triggerBeat(beatNumber, this.nextBeatTime);
+        this.triggerBeat(beatNumber, this.nextBeatTime, this.bpm);
       } else {
-        // Still advance UI pulse subtly while listening/acquiring
         this.scheduleUiUpdate(beatNumber, false, this.nextBeatTime);
       }
 
@@ -430,7 +721,7 @@ export class SalsaEngine {
     }
   }
 
-  private triggerBeat(beat: number, when: number): void {
+  private triggerBeat(beat: number, when: number, effectiveBpm: number): void {
     if (!this.ctx) return;
     const modeInfo = COUNT_MODES[this.countMode];
     const isSpoken = modeInfo.spokenBeats.includes(beat);
@@ -440,10 +731,11 @@ export class SalsaEngine {
       const dur = this.voiceBank.playBeatVoice(
         this.ctx,
         this.language,
+        this.voiceGender,
         beat,
         when,
         this.voiceVolume,
-        this.bpm,
+        effectiveBpm,
         isAccent
       );
       this.tracker?.notifyVoicePlayback(when, dur);
