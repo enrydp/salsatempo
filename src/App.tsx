@@ -347,7 +347,7 @@ export default function App() {
         onChange={handleFileSelected}
       />
 
-      {/* Top Bar */}
+      {/* Top Bar — clean & spacious so Settings button is never clipped */}
       <header className="top-bar">
         <div className="brand">
           <div className="brand-mark">1</div>
@@ -361,48 +361,6 @@ export default function App() {
         </div>
 
         <div className="header-actions">
-          <div className="lang-group" role="group" aria-label="Lingua voce">
-            {(['it', 'es', 'en'] as VoiceLang[]).map((l) => (
-              <button
-                key={l}
-                type="button"
-                className={`lang-btn ${language === l ? 'active' : ''}`}
-                onClick={() => handleLangChange(l)}
-              >
-                {l.toUpperCase()}
-              </button>
-            ))}
-          </div>
-
-          <div className="gender-group" role="group" aria-label="Scelta voce">
-            <button
-              type="button"
-              className={`gender-btn ${voiceGender === 'f' ? 'active' : ''}`}
-              onClick={() => handleGenderChange('f')}
-              title={`Voce Donna (${langMeta.voices.f})`}
-            >
-              F
-            </button>
-            <button
-              type="button"
-              className={`gender-btn ${voiceGender === 'm' ? 'active' : ''}`}
-              onClick={() => handleGenderChange('m')}
-              title={`Voce Uomo (${langMeta.voices.m})`}
-            >
-              M
-            </button>
-            {recordedBeats.length > 0 && (
-              <button
-                type="button"
-                className={`gender-btn ${voiceGender === 'custom' ? 'active' : ''}`}
-                onClick={() => handleGenderChange('custom')}
-                title="La mia voce registrata"
-              >
-                Mia
-              </button>
-            )}
-          </div>
-
           <button
             type="button"
             className={`icon-btn ${claveEnabled ? 'active' : ''}`}
@@ -410,7 +368,7 @@ export default function App() {
             aria-label="Attiva click clave"
             title={claveEnabled ? 'Click Clave attivo' : 'Attiva click Clave'}
           >
-            <Music2 size={15} />
+            <Music2 size={16} />
           </button>
 
           <button
@@ -418,12 +376,61 @@ export default function App() {
             className="icon-btn"
             onClick={() => setSettingsOpen(true)}
             aria-label="Impostazioni"
-            title="Impostazioni, voci e guida"
+            title="Impostazioni, volume e registra voce"
           >
-            <Settings2 size={16} />
+            <Settings2 size={18} />
           </button>
         </div>
       </header>
+
+      {/* Dedicated Voice & Language Bar — always visible & clear */}
+      <section className="voice-bar" aria-label="Lingua e scelta voce">
+        <div className="lang-group" role="group" aria-label="Lingua voce">
+          {(['it', 'es', 'en'] as VoiceLang[]).map((l) => (
+            <button
+              key={l}
+              type="button"
+              className={`lang-btn ${language === l ? 'active' : ''}`}
+              onClick={() => handleLangChange(l)}
+            >
+              {l.toUpperCase()}
+            </button>
+          ))}
+        </div>
+
+        <div className="gender-group" role="group" aria-label="Scelta voce">
+          <button
+            type="button"
+            className={`gender-btn ${voiceGender === 'f' ? 'active' : ''}`}
+            onClick={() => handleGenderChange('f')}
+            title={`Voce Donna (${langMeta.voices.f})`}
+          >
+            Donna
+          </button>
+          <button
+            type="button"
+            className={`gender-btn ${voiceGender === 'm' ? 'active' : ''}`}
+            onClick={() => handleGenderChange('m')}
+            title={`Voce Uomo (${langMeta.voices.m})`}
+          >
+            Uomo
+          </button>
+          <button
+            type="button"
+            className={`gender-btn ${voiceGender === 'custom' ? 'active' : ''}`}
+            onClick={() => {
+              if (recordedBeats.length === 0) {
+                setSettingsOpen(true);
+              } else {
+                handleGenderChange('custom');
+              }
+            }}
+            title={recordedBeats.length > 0 ? 'Usa la tua voce registrata' : 'Registra la tua voce'}
+          >
+            Mia
+          </button>
+        </div>
+      </section>
 
       {/* Counting Style Selector */}
       <section className="mode-tabs" role="tablist" aria-label="Stile di conteggio">
