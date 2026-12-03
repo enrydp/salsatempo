@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
+  Check,
+  ChevronDown,
   Disc3,
   FileAudio,
   Lock,
@@ -27,14 +29,29 @@ import {
 import { SalsaEngine } from './audio/salsaEngine';
 import {
   COUNT_MODES,
-  VOICE_LANG_META,
+  getVoiceOption,
+  VOICE_CATALOG,
   VOICE_WORDS,
   type CountMode,
   type EngineSnapshot,
   type InputSource,
-  type VoiceGender,
+  type VoiceId,
   type VoiceLang,
 } from './types';
+
+const VOICE_STORAGE_KEY = 'salsatempo-voice-id';
+
+function loadSavedVoiceId(): VoiceId {
+  try {
+    const raw = localStorage.getItem(VOICE_STORAGE_KEY) as VoiceId | null;
+    if (raw === 'custom' || VOICE_CATALOG.some((v) => v.id === raw)) {
+      return raw as VoiceId;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'it-giuseppe';
+}
 
 const INITIAL_SNAPSHOT: EngineSnapshot = {
   isRunning: false,
@@ -73,8 +90,9 @@ export default function App() {
 
   const [snap, setSnap] = useState<EngineSnapshot>(INITIAL_SNAPSHOT);
   const [countMode, setCountMode] = useState<CountMode>('on1');
-  const [language, setLanguage] = useState<VoiceLang>('it');
-  const [voiceGender, setVoiceGender] = useState<VoiceGender>('f');
+  const [voiceId, setVoiceId] = useState<VoiceId>(() => loadSavedVoiceId());
+  const [voicePickerOpen, setVoicePickerOpen] = useState<boolean>(false);
+  const [voiceFilter, setVoiceFilter] = useState<'all' | VoiceLang>('all');
   const [source, setSource] = useState<InputSource>('mic');
   const [voiceVolume, setVoiceVolume] = useState<number>(1.0);
   const [musicVolume, setMusicVolume] = useState<number>(0.72);
@@ -93,6 +111,7 @@ export default function App() {
 
   useEffect(() => {
     const engine = engineRef.current!;
+    void engine.setVoiceId(voiceId, false);
     const unsubscribe = engine.subscribe(setSnap);
     return () => {
       unsubscribe();
@@ -145,21 +164,28 @@ export default function App() {
   }, [snap.isRunning]);
 
   const modeInfo = COUNT_MODES[countMode];
-  const langMeta = VOICE_LANG_META[language];
+  const activeVoice = getVoiceOption(voiceId);
 
   const handleModeChange = (mode: CountMode) => {
     setCountMode(mode);
     engineRef.current?.setCountMode(mode);
   };
 
-  const handleLangChange = (lang: VoiceLang) => {
-    setLanguage(lang);
-    void engineRef.current?.setLanguage(lang, true);
+  const handleSelectVoice = (nextId: VoiceId, closePicker = false) => {
+    setVoiceId(nextId);
+    try {
+      localStorage.setItem(VOICE_STORAGE_KEY, nextId);
+    } catch {
+      // ignore
+    }
+    void engineRef.current?.setVoiceId(nextId, true);
+    if (closePicker) {
+      setVoicePickerOpen(false);
+    }
   };
 
-  const handleGenderChange = (gender: VoiceGender) => {
-    setVoiceGender(gender);
-    void engineRef.current?.setVoiceGender(gender, true);
+  const handlePreviewVoice = (id: VoiceId) => {
+    void engineRef.current?.previewVoiceId(id);
   };
 
   const handleRecordBeat = async (beat: number) => {
@@ -192,8 +218,13 @@ export default function App() {
           await saveCustomSample(beat, bytes);
           const updated = await listCustomSampleBeats();
           setRecordedBeats(updated);
-          setVoiceGender('custom');
-          void engineRef.current?.setVoiceGender('custom', false);
+          setVoiceId('custom');
+          try {
+            localStorage.setItem(VOICE_STORAGE_KEY, 'custom');
+          } catch {
+            // ignore
+          }
+          void engineRef.current?.setVoiceId('custom', false);
           await engineRef.current?.reloadCustomBeat(beat, true);
         } catch {
           setRecordError('Errore nel salvataggio della registrazione.');
@@ -201,7 +232,6 @@ export default function App() {
       };
 
       rec.start();
-      // Auto-stop after 1.1s so the user just taps the number and says "Uno!"
       window.setTimeout(() => {
         if (rec.state === 'recording') {
           rec.stop();
@@ -217,8 +247,8 @@ export default function App() {
     await clearCustomSamples();
     engineRef.current?.invalidateAllCustomBeats();
     setRecordedBeats([]);
-    if (voiceGender === 'custom') {
-      handleGenderChange('m');
+    if (voiceId === 'custom') {
+      handleSelectVoice('it-giuseppe', false);
     }
   };
 
@@ -238,13 +268,11 @@ export default function App() {
     if (!file) return;
     setSource('file');
     engineRef.current?.setCountMode(countMode);
-    void engineRef.current?.setLanguage(language, false);
-    void engineRef.current?.setVoiceGender(voiceGender, false);
+    void engineRef.current?.setVoiceId(voiceId, false);
     engineRef.current?.setVoiceVolume(voiceVolume);
     engineRef.current?.setMusicVolume(musicVolume);
     engineRef.current?.setClaveEnabled(claveEnabled);
     void engineRef.current?.loadAudioFile(file);
-    // Reset input so choosing the same file again still triggers onChange
     e.target.value = '';
   };
 
@@ -274,8 +302,7 @@ export default function App() {
       return;
     }
     engineRef.current?.setCountMode(countMode);
-    void engineRef.current?.setLanguage(language, false);
-    void engineRef.current?.setVoiceGender(voiceGender, false);
+    void engineRef.current?.setVoiceId(voiceId, false);
     engineRef.current?.setVoiceVolume(voiceVolume);
     engineRef.current?.setMusicVolume(musicVolume);
     engineRef.current?.setClaveEnabled(claveEnabled);
@@ -285,6 +312,11 @@ export default function App() {
   const handleStop = () => {
     engineRef.current?.stop(source === 'file');
   };
+
+  const filteredVoices = useMemo(() => {
+    if (voiceFilter === 'all') return VOICE_CATALOG;
+    return VOICE_CATALOG.filter((v) => v.lang === voiceFilter);
+  }, [voiceFilter]);
 
   const statusText = useMemo(() => {
     if (snap.trackLoading || snap.listeningState === 'analyzing') return 'Analisi ritmo MP3...';
@@ -314,7 +346,7 @@ export default function App() {
             ? 'MP3'
             : 'PRATICA'
         : isSpoken
-          ? VOICE_WORDS[language][snap.currentBeat]
+          ? VOICE_WORDS[activeVoice.lang][snap.currentBeat]
           : 'PAUSA';
 
   const dialRingClass = useMemo(() => {
@@ -347,7 +379,7 @@ export default function App() {
         onChange={handleFileSelected}
       />
 
-      {/* Top Bar — clean & spacious so Settings button is never clipped */}
+      {/* Top Bar — clean & spacious */}
       <header className="top-bar">
         <div className="brand">
           <div className="brand-mark">1</div>
@@ -376,61 +408,32 @@ export default function App() {
             className="icon-btn"
             onClick={() => setSettingsOpen(true)}
             aria-label="Impostazioni"
-            title="Impostazioni, volume e registra voce"
+            title="Impostazioni, volumi e registra voce"
           >
             <Settings2 size={18} />
           </button>
         </div>
       </header>
 
-      {/* Dedicated Voice & Language Bar — always visible & clear */}
-      <section className="voice-bar" aria-label="Lingua e scelta voce">
-        <div className="lang-group" role="group" aria-label="Lingua voce">
-          {(['it', 'es', 'en'] as VoiceLang[]).map((l) => (
-            <button
-              key={l}
-              type="button"
-              className={`lang-btn ${language === l ? 'active' : ''}`}
-              onClick={() => handleLangChange(l)}
-            >
-              {l.toUpperCase()}
-            </button>
-          ))}
+      {/* Clickable Voice Selector Bar — opens the full 12+ Voice List */}
+      <button
+        type="button"
+        className="voice-bar"
+        onClick={() => setVoicePickerOpen(true)}
+        aria-label="Apri elenco voci"
+      >
+        <div className="voice-bar-left">
+          <Volume2 size={16} color="#ff5436" style={{ flexShrink: 0 }} />
+          <span className="voice-bar-name">{activeVoice.name}</span>
+          <span className="voice-bar-tag">
+            {voiceId === 'custom' ? 'TUA' : `${activeVoice.lang.toUpperCase()} · ${activeVoice.genderLabel}`}
+          </span>
         </div>
-
-        <div className="gender-group" role="group" aria-label="Scelta voce">
-          <button
-            type="button"
-            className={`gender-btn ${voiceGender === 'f' ? 'active' : ''}`}
-            onClick={() => handleGenderChange('f')}
-            title={`Voce Donna (${langMeta.voices.f})`}
-          >
-            Donna
-          </button>
-          <button
-            type="button"
-            className={`gender-btn ${voiceGender === 'm' ? 'active' : ''}`}
-            onClick={() => handleGenderChange('m')}
-            title={`Voce Uomo (${langMeta.voices.m})`}
-          >
-            Uomo
-          </button>
-          <button
-            type="button"
-            className={`gender-btn ${voiceGender === 'custom' ? 'active' : ''}`}
-            onClick={() => {
-              if (recordedBeats.length === 0) {
-                setSettingsOpen(true);
-              } else {
-                handleGenderChange('custom');
-              }
-            }}
-            title={recordedBeats.length > 0 ? 'Usa la tua voce registrata' : 'Registra la tua voce'}
-          >
-            Mia
-          </button>
-        </div>
-      </section>
+        <span className="voice-bar-cta">
+          Elenco voci
+          <ChevronDown size={14} />
+        </span>
+      </button>
 
       {/* Counting Style Selector */}
       <section className="mode-tabs" role="tablist" aria-label="Stile di conteggio">
@@ -479,7 +482,7 @@ export default function App() {
             <span className="dial-hint">
               {snap.isRunning && snap.source === 'mic' && snap.listeningState === 'listening'
                 ? 'Tocca "Segna 1" sul primo battito'
-                : `${voiceGender === 'custom' ? 'La mia voce' : langMeta.voices[voiceGender]} · ${modeInfo.shortLabel}`}
+                : `${activeVoice.name} · ${modeInfo.shortLabel}`}
             </span>
           </div>
         </div>
@@ -521,7 +524,7 @@ export default function App() {
         </div>
       </section>
 
-      {/* MP3 Track Bar (visible when MP3 source is active) */}
+      {/* MP3 Track Bar */}
       {source === 'file' && (
         <section>
           {!snap.trackName ? (
@@ -759,12 +762,134 @@ export default function App() {
         )}
       </section>
 
-      {/* Settings & Voice Picker Sheet */}
+      {/* Interactive Voice List Picker Sheet (12 voices + Custom Voice) */}
+      {voicePickerOpen && (
+        <div className="sheet-backdrop" onClick={() => setVoicePickerOpen(false)}>
+          <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-header">
+              <span className="sheet-title">Elenco Voci ({VOICE_CATALOG.length} + tua)</span>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setVoicePickerOpen(false)}
+                aria-label="Chiudi elenco voci"
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="voice-filter-tabs" role="tablist" aria-label="Filtra per lingua">
+              {(
+                [
+                  ['all', 'Tutte (12)'],
+                  ['it', 'Italiano'],
+                  ['es', 'Spagnolo'],
+                  ['en', 'Inglese'],
+                ] as const
+              ).map(([code, label]) => (
+                <button
+                  key={code}
+                  type="button"
+                  role="tab"
+                  aria-selected={voiceFilter === code}
+                  className={`voice-filter-tab ${voiceFilter === code ? 'active' : ''}`}
+                  onClick={() => setVoiceFilter(code)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="voice-list">
+              {filteredVoices.map((v) => {
+                const selected = voiceId === v.id;
+                return (
+                  <div key={v.id} className={`voice-row ${selected ? 'selected' : ''}`}>
+                    <button
+                      type="button"
+                      className="voice-row-main"
+                      onClick={() => handleSelectVoice(v.id, true)}
+                    >
+                      <span className="voice-row-check">
+                        <Check size={13} strokeWidth={3} />
+                      </span>
+                      <span className="voice-row-info">
+                        <span className="voice-row-title">
+                          {v.name}
+                          <span className="voice-row-lang">{v.lang}</span>
+                        </span>
+                        <span className="voice-row-sub">
+                          {v.genderLabel} · {v.style}
+                        </span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="voice-preview-btn"
+                      onClick={() => handlePreviewVoice(v.id)}
+                      title={`Ascolta anteprima 1-2-3 di ${v.name}`}
+                    >
+                      <Play size={11} fill="currentColor" />
+                      Prova
+                    </button>
+                  </div>
+                );
+              })}
+
+              {/* Custom Recorded Voice row */}
+              <div className={`voice-row ${voiceId === 'custom' ? 'selected' : ''}`}>
+                <button
+                  type="button"
+                  className="voice-row-main"
+                  onClick={() => {
+                    if (recordedBeats.length === 0) {
+                      setVoicePickerOpen(false);
+                      setSettingsOpen(true);
+                    } else {
+                      handleSelectVoice('custom', true);
+                    }
+                  }}
+                >
+                  <span className="voice-row-check">
+                    <Check size={13} strokeWidth={3} />
+                  </span>
+                  <span className="voice-row-info">
+                    <span className="voice-row-title">
+                      La mia voce
+                      <span className="voice-row-lang">REC</span>
+                    </span>
+                    <span className="voice-row-sub">
+                      {recordedBeats.length > 0
+                        ? `${recordedBeats.length}/8 tempi registrati dal microfono`
+                        : 'Tocca per registrare la tua voce (1–8)'}
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="voice-preview-btn"
+                  onClick={() => {
+                    setVoicePickerOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                >
+                  <Mic size={11} />
+                  {recordedBeats.length > 0 ? 'Modifica' : 'Registra'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Settings & Custom Recorder Sheet */}
       {settingsOpen && (
         <div className="sheet-backdrop" onClick={() => setSettingsOpen(false)}>
           <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-header">
-              <span className="sheet-title">Voce, Audio &amp; Guida</span>
+              <span className="sheet-title">Impostazioni &amp; Registra Voce</span>
               <button
                 type="button"
                 className="icon-btn"
@@ -773,84 +898,6 @@ export default function App() {
               >
                 <X size={17} />
               </button>
-            </div>
-
-            {/* Voice Selection with Natural Rhythmic Voices + Custom Recorder */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <span className="setting-label" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Voce Contatempo ({langMeta.label}) — tocca per anteprima
-              </span>
-              <div className="voice-picker-grid">
-                <button
-                  type="button"
-                  className={`voice-choice ${voiceGender === 'f' ? 'active' : ''}`}
-                  onClick={() => handleGenderChange('f')}
-                >
-                  <span className="voice-choice-title">Donna</span>
-                  <span className="voice-choice-sub">{langMeta.voices.f}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`voice-choice ${voiceGender === 'm' ? 'active' : ''}`}
-                  onClick={() => handleGenderChange('m')}
-                >
-                  <span className="voice-choice-title">Uomo</span>
-                  <span className="voice-choice-sub">{langMeta.voices.m}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`voice-choice ${voiceGender === 'custom' ? 'active' : ''}`}
-                  onClick={() => handleGenderChange('custom')}
-                >
-                  <span className="voice-choice-title">La mia</span>
-                  <span className="voice-choice-sub">
-                    {recordedBeats.length > 0 ? `${recordedBeats.length}/8 registrati` : 'Registra qui'}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* Custom Voice Recorder */}
-            <div className="recorder-box">
-              <div className="recorder-head">
-                <div className="setting-info">
-                  <span className="setting-label" style={{ fontSize: 13 }}>
-                    Registra la tua voce (1–8)
-                  </span>
-                  <span className="setting-desc">
-                    Tocca un numero e pronuncialo subito (1 secondo)
-                  </span>
-                </div>
-                {recordedBeats.length > 0 && (
-                  <button type="button" className="clear-rec-btn" onClick={() => void handleClearCustomVoice()}>
-                    Cancella
-                  </button>
-                )}
-              </div>
-
-              {recordError && (
-                <div style={{ fontSize: 11, color: '#ff8da1' }}>{recordError}</div>
-              )}
-
-              <div className="recorder-grid">
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((b) => {
-                  const isRec = recordingBeat === b;
-                  const hasSample = recordedBeats.includes(b);
-                  return (
-                    <button
-                      key={b}
-                      type="button"
-                      className={`rec-beat-btn ${isRec ? 'recording' : hasSample ? 'recorded' : ''}`}
-                      onClick={() => void handleRecordBeat(b)}
-                    >
-                      <span>{isRec ? '● REC' : b}</span>
-                      <span className="rec-beat-sub">
-                        {isRec ? 'Parla!' : hasSample ? 'Salvato' : VOICE_WORDS[language][b]}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
             </div>
 
             <div className="setting-row">
@@ -904,16 +951,45 @@ export default function App() {
               </button>
             </div>
 
-            <div className="tips-box">
-              <strong>Consigli rapidi per la Salsa:</strong>
-              <ul>
-                <li>
-                  <strong>Modalità MP3:</strong> carica una tua canzone salsa per avere rilevamento BPM ultra-preciso, rallentatore <strong>0.8× / 0.9×</strong> e sincronizzazione perfetta anche saltando avanti nel brano.
-                </li>
-                <li>
-                  <strong>Segna 1 &amp; 1 ↔ 5:</strong> tocca <strong>SEGNA 1</strong> sul primo battito della canzone (o <strong>1 ↔ 5</strong> se è invertito di mezza battuta) — resta salvato su tutto il brano!
-                </li>
-              </ul>
+            {/* Custom Voice Recorder */}
+            <div className="recorder-box">
+              <div className="recorder-head">
+                <div className="setting-info">
+                  <span className="setting-label" style={{ fontSize: 13 }}>
+                    Registra la tua voce (1–8)
+                  </span>
+                  <span className="setting-desc">
+                    Tocca un numero e pronuncialo subito (1 secondo)
+                  </span>
+                </div>
+                {recordedBeats.length > 0 && (
+                  <button type="button" className="clear-rec-btn" onClick={() => void handleClearCustomVoice()}>
+                    Cancella
+                  </button>
+                )}
+              </div>
+
+              {recordError && <div style={{ fontSize: 11, color: '#ff8da1' }}>{recordError}</div>}
+
+              <div className="recorder-grid">
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((b) => {
+                  const isRec = recordingBeat === b;
+                  const hasSample = recordedBeats.includes(b);
+                  return (
+                    <button
+                      key={b}
+                      type="button"
+                      className={`rec-beat-btn ${isRec ? 'recording' : hasSample ? 'recorded' : ''}`}
+                      onClick={() => void handleRecordBeat(b)}
+                    >
+                      <span>{isRec ? '● REC' : b}</span>
+                      <span className="rec-beat-sub">
+                        {isRec ? 'Parla!' : hasSample ? 'Salvato' : VOICE_WORDS[activeVoice.lang][b]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

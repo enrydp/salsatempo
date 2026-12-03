@@ -4,8 +4,7 @@ import {
   type EngineSnapshot,
   type InputSource,
   type ListeningState,
-  type VoiceGender,
-  type VoiceLang,
+  type VoiceId,
 } from '../types';
 import { analyzeAudioBuffer } from './offlineAnalyzer';
 import { SalsaBeatTracker } from './salsaBeatTracker';
@@ -52,8 +51,7 @@ export class SalsaEngine {
   private source: InputSource = 'mic';
   private listeningState: ListeningState = 'idle';
   private countMode: CountMode = 'on1';
-  private language: VoiceLang = 'it';
-  private voiceGender: VoiceGender = 'f';
+  private voiceId: VoiceId = 'it-giuseppe';
   private voiceVolume = 1.0;
   private claveEnabled = false;
 
@@ -125,35 +123,29 @@ export class SalsaEngine {
     return this.ctx;
   }
 
-  async setLanguage(lang: VoiceLang, previewIfIdle = false): Promise<void> {
-    this.language = lang;
+  async setVoiceId(id: VoiceId, previewIfIdle = false): Promise<void> {
+    this.voiceId = id;
     if (previewIfIdle && !this.isRunning) {
       const ctx = await this.ensureAudioContext();
-      void this.voiceBank.previewVoice(ctx, this.language, this.voiceGender, this.voiceVolume);
-      void this.voiceBank.preloadVoice(ctx, this.language, this.voiceGender);
+      void this.voiceBank.previewSalsaCount(ctx, id, this.voiceVolume);
+      void this.voiceBank.preloadVoice(ctx, id);
     } else if (this.ctx) {
-      void this.voiceBank.preloadVoice(this.ctx, this.language, this.voiceGender);
+      void this.voiceBank.preloadVoice(this.ctx, id);
     }
   }
 
-  async setVoiceGender(gender: VoiceGender, previewIfIdle = true): Promise<void> {
-    this.voiceGender = gender;
-    if (previewIfIdle && !this.isRunning) {
-      const ctx = await this.ensureAudioContext();
-      void this.voiceBank.previewVoice(ctx, this.language, this.voiceGender, this.voiceVolume);
-      void this.voiceBank.preloadVoice(ctx, this.language, this.voiceGender);
-    } else if (this.ctx) {
-      void this.voiceBank.preloadVoice(this.ctx, this.language, this.voiceGender);
-    }
+  async previewVoiceId(id: VoiceId): Promise<void> {
+    const ctx = await this.ensureAudioContext();
+    await this.voiceBank.previewSalsaCount(ctx, id, this.voiceVolume);
   }
 
   async reloadCustomBeat(beat: number, preview = true): Promise<void> {
     this.voiceBank.invalidateCustomBeat(beat);
     const ctx = await this.ensureAudioContext();
     if (preview) {
-      await this.voiceBank.previewVoice(ctx, this.language, 'custom', this.voiceVolume, beat);
+      await this.voiceBank.previewSingleBeat(ctx, 'custom', beat, this.voiceVolume);
     } else {
-      await this.voiceBank.preloadVoice(ctx, this.language, 'custom');
+      await this.voiceBank.preloadVoice(ctx, 'custom');
     }
   }
 
@@ -226,7 +218,7 @@ export class SalsaEngine {
       const ctx = await this.ensureAudioContext();
       const [arrayBuf] = await Promise.all([
         file.arrayBuffer(),
-        this.voiceBank.preloadVoice(ctx, this.language, this.voiceGender),
+        this.voiceBank.preloadVoice(ctx, this.voiceId),
       ]);
 
       const decoded = await ctx.decodeAudioData(arrayBuf);
@@ -374,7 +366,8 @@ export class SalsaEngine {
 
     try {
       const ctx = await this.ensureAudioContext();
-      await this.voiceBank.preloadVoice(ctx, this.language, this.voiceGender);
+      this.voiceBank.stopPreview();
+      await this.voiceBank.preloadVoice(ctx, this.voiceId);
 
       if (source === 'mic') {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -744,8 +737,7 @@ export class SalsaEngine {
     if (isSpoken && this.voiceVolume > 0.01) {
       const dur = this.voiceBank.playBeatVoice(
         this.ctx,
-        this.language,
-        this.voiceGender,
+        this.voiceId,
         beat,
         when,
         this.voiceVolume,

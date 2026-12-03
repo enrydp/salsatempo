@@ -1,4 +1,4 @@
-import { VOICE_LANG_META, VOICE_WORDS, type VoiceGender, type VoiceLang } from '../types';
+import { getVoiceOption, VOICE_WORDS, type VoiceId } from '../types';
 import { loadCustomSample, trimAndNormalizeBuffer } from './customVoiceStore';
 
 interface ActiveVoice {
@@ -11,9 +11,10 @@ export class VoiceBank {
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<AudioBuffer | null>>();
   private activeVoice: ActiveVoice | null = null;
+  private previewTimers: number[] = [];
 
-  private key(lang: VoiceLang, gender: VoiceGender, beat: number): string {
-    return gender === 'custom' ? `custom-${beat}` : `${lang}-${gender}-${beat}`;
+  private key(voiceId: VoiceId, beat: number): string {
+    return `${voiceId}-${beat}`;
   }
 
   invalidateCustomBeat(beat?: number): void {
@@ -24,25 +25,19 @@ export class VoiceBank {
     }
   }
 
-  async preloadVoice(ctx: AudioContext, lang: VoiceLang, gender: VoiceGender): Promise<void> {
+  async preloadVoice(ctx: AudioContext, voiceId: VoiceId): Promise<void> {
     const tasks: Promise<AudioBuffer | null>[] = [];
     for (let beat = 1; beat <= 8; beat++) {
-      tasks.push(this.loadSample(ctx, lang, gender, beat));
-      // Also ensure fallback voice is ready if custom voice only recorded some beats
-      if (gender === 'custom') {
-        tasks.push(this.loadSample(ctx, lang, 'f', beat));
+      tasks.push(this.loadSample(ctx, voiceId, beat));
+      if (voiceId === 'custom') {
+        tasks.push(this.loadSample(ctx, 'it-giuseppe', beat));
       }
     }
     await Promise.all(tasks);
   }
 
-  private async loadSample(
-    ctx: AudioContext,
-    lang: VoiceLang,
-    gender: VoiceGender,
-    beat: number
-  ): Promise<AudioBuffer | null> {
-    const k = this.key(lang, gender, beat);
+  private async loadSample(ctx: AudioContext, voiceId: VoiceId, beat: number): Promise<AudioBuffer | null> {
+    const k = this.key(voiceId, beat);
     const existing = this.buffers.get(k);
     if (existing) return existing;
 
@@ -51,10 +46,9 @@ export class VoiceBank {
 
     const promise = (async () => {
       try {
-        if (gender === 'custom') {
+        if (voiceId === 'custom') {
           const rawBytes = await loadCustomSample(beat);
           if (!rawBytes) return null;
-          // Copy buffer because decodeAudioData detaches the ArrayBuffer
           const decoded = await ctx.decodeAudioData(rawBytes.slice(0));
           const clean = trimAndNormalizeBuffer(ctx, decoded);
           this.buffers.set(k, clean);
@@ -62,7 +56,7 @@ export class VoiceBank {
         }
 
         const base = import.meta.env.BASE_URL || './';
-        const response = await fetch(`${base}audio/${lang}/${gender}/${beat}.mp3`);
+        const response = await fetch(`${base}audio/voices/${voiceId}/${beat}.mp3`);
         if (!response.ok) return null;
         const arrayBuffer = await response.arrayBuffer();
         const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
@@ -79,45 +73,56 @@ export class VoiceBank {
     return promise;
   }
 
+  stopPreview(): void {
+    this.previewTimers.forEach((id) => clearTimeout(id));
+    this.previewTimers = [];
+  }
+
   /**
-   * Plays a quick natural voice preview when switching voice, language, or after recording a custom beat.
+   * Plays a crisp rhythmic "1 · 2 · 3" salsa preview so the user can genuinely hear
+   * how a voice counts before selecting it.
    */
-  async previewVoice(
-    ctx: AudioContext,
-    lang: VoiceLang,
-    gender: VoiceGender,
-    volume: number,
-    beat = 1
-  ): Promise<void> {
-    await this.loadSample(ctx, lang, gender, beat);
-    if (gender === 'custom' && !this.buffers.has(`custom-${beat}`)) {
-      await this.loadSample(ctx, lang, 'f', beat);
-    }
-    this.playBeatVoice(ctx, lang, gender, beat, ctx.currentTime + 0.01, volume, 165, true);
+  async previewSalsaCount(ctx: AudioContext, voiceId: VoiceId, volume: number): Promise<void> {
+    this.stopPreview();
+    await Promise.all([
+      this.loadSample(ctx, voiceId, 1),
+      this.loadSample(ctx, voiceId, 2),
+      this.loadSample(ctx, voiceId, 3),
+    ]);
+    const stepMs = 365; // ~164 BPM pleasant salsa audition tempo
+    [1, 2, 3].forEach((beat, idx) => {
+      const id = window.setTimeout(() => {
+        this.playBeatVoice(ctx, voiceId, beat, ctx.currentTime + 0.01, volume, 164, beat === 1);
+      }, idx * stepMs);
+      this.previewTimers.push(id);
+    });
+  }
+
+  async previewSingleBeat(ctx: AudioContext, voiceId: VoiceId, beat: number, volume: number): Promise<void> {
+    this.stopPreview();
+    await this.loadSample(ctx, voiceId, beat);
+    this.playBeatVoice(ctx, voiceId, beat, ctx.currentTime + 0.01, volume, 165, true);
   }
 
   /**
    * Schedules a natural, un-pitch-shifted spoken beat number with sub-millisecond Web Audio precision.
-   * NEVER alters pitch (playbackRate is always 1.0) and NEVER chops syllables mid-word;
-   * only smoothly crossfades out a previous tail if the next spoken beat arrives early.
+   * NEVER alters pitch (playbackRate is always 1.0) and NEVER chops syllables mid-word.
    */
   playBeatVoice(
     ctx: AudioContext,
-    lang: VoiceLang,
-    gender: VoiceGender,
+    voiceId: VoiceId,
     beat: number,
     when: number,
     volume: number,
     _bpm: number,
     isAccent: boolean
   ): number {
-    let buffer = this.buffers.get(this.key(lang, gender, beat));
-    if (!buffer && gender === 'custom') {
-      buffer = this.buffers.get(this.key(lang, 'f', beat));
+    let buffer = this.buffers.get(this.key(voiceId, beat));
+    if (!buffer && voiceId === 'custom') {
+      buffer = this.buffers.get(this.key('it-giuseppe', beat));
     }
 
     if (buffer) {
-      // If a previous spoken word is still ringing when the next word starts, crossfade it out smoothly
       if (this.activeVoice && this.activeVoice.endTime > when) {
         try {
           const prev = this.activeVoice;
@@ -126,13 +131,12 @@ export class VoiceBank {
           prev.gain.gain.setTargetAtTime(0.0001, fadeAt, 0.008);
           prev.source.stop(fadeAt + 0.035);
         } catch {
-          // ignore already ended
+          // ignore
         }
       }
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      // ALWAYS natural 1.0 playback rate -> zero chipmunk pitch distortion!
       source.playbackRate.setValueAtTime(1.0, when);
 
       const gain = ctx.createGain();
@@ -148,13 +152,10 @@ export class VoiceBank {
       return buffer.duration;
     }
 
-    this.speakFallback(lang, beat, volume);
+    this.speakFallback(voiceId, beat, volume);
     return 0.28;
   }
 
-  /**
-   * Synthesizes a crisp wooden clave / rim click for optional rhythmic reinforcement.
-   */
   playClaveClick(ctx: AudioContext, beat: number, when: number, volume: number, isAccent: boolean): void {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -185,19 +186,20 @@ export class VoiceBank {
     osc.stop(when + 0.05);
   }
 
-  private speakFallback(lang: VoiceLang, beat: number, volume: number): void {
+  private speakFallback(voiceId: VoiceId, beat: number, volume: number): void {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
-      const word = VOICE_WORDS[lang][beat];
+      const opt = getVoiceOption(voiceId);
+      const word = VOICE_WORDS[opt.lang][beat];
       if (!word) return;
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(word);
-      utter.lang = VOICE_LANG_META[lang].speechCode;
+      utter.lang = opt.lang === 'es' ? 'es-ES' : opt.lang === 'en' ? 'en-US' : 'it-IT';
       utter.volume = Math.min(1, volume);
       utter.rate = 1.15;
       window.speechSynthesis.speak(utter);
     } catch {
-      // Ignore speech fallback errors
+      // ignore
     }
   }
 }

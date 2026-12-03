@@ -2,7 +2,59 @@ export type CountMode = 'on1' | 'on2' | 'all';
 
 export type VoiceLang = 'it' | 'es' | 'en';
 
-export type VoiceGender = 'f' | 'm' | 'custom';
+export type VoiceId =
+  | 'it-isabella'
+  | 'it-elsa'
+  | 'it-giuseppe'
+  | 'it-diego'
+  | 'es-belkys'
+  | 'es-dalia'
+  | 'es-alvaro'
+  | 'es-manuel'
+  | 'en-ava'
+  | 'en-emma'
+  | 'en-andrew'
+  | 'en-brian'
+  | 'custom';
+
+export interface VoiceOption {
+  id: VoiceId;
+  name: string;
+  lang: VoiceLang;
+  genderLabel: 'Donna' | 'Uomo' | 'Personale';
+  style: string;
+}
+
+export const VOICE_CATALOG: VoiceOption[] = [
+  // Italiano
+  { id: 'it-giuseppe', name: 'Giuseppe', lang: 'it', genderLabel: 'Uomo', style: 'Calda, stile maestro' },
+  { id: 'it-isabella', name: 'Isabella', lang: 'it', genderLabel: 'Donna', style: 'Chiara e brillante' },
+  { id: 'it-diego', name: 'Diego', lang: 'it', genderLabel: 'Uomo', style: 'Energica e ritmica' },
+  { id: 'it-elsa', name: 'Elsa', lang: 'it', genderLabel: 'Donna', style: 'Morbida e pulita' },
+  // Spagnolo / Latino
+  { id: 'es-belkys', name: 'Belkys (Cuba)', lang: 'es', genderLabel: 'Donna', style: 'Accento cubano' },
+  { id: 'es-manuel', name: 'Manuel (Cuba)', lang: 'es', genderLabel: 'Uomo', style: 'Accento cubano' },
+  { id: 'es-alvaro', name: 'Álvaro', lang: 'es', genderLabel: 'Uomo', style: 'Spagnolo deciso' },
+  { id: 'es-dalia', name: 'Dalia (MX)', lang: 'es', genderLabel: 'Donna', style: 'Latina brillante' },
+  // Inglese
+  { id: 'en-ava', name: 'Ava', lang: 'en', genderLabel: 'Donna', style: 'Naturale e chiara' },
+  { id: 'en-andrew', name: 'Andrew', lang: 'en', genderLabel: 'Uomo', style: 'Pulita e ritmica' },
+  { id: 'en-emma', name: 'Emma', lang: 'en', genderLabel: 'Donna', style: 'Vivace' },
+  { id: 'en-brian', name: 'Brian', lang: 'en', genderLabel: 'Uomo', style: 'Profonda' },
+];
+
+export function getVoiceOption(id: VoiceId): VoiceOption {
+  if (id === 'custom') {
+    return {
+      id: 'custom',
+      name: 'La mia voce',
+      lang: 'it',
+      genderLabel: 'Personale',
+      style: 'Registrata dal tuo microfono',
+    };
+  }
+  return VOICE_CATALOG.find((v) => v.id === id) ?? VOICE_CATALOG[0];
+}
 
 export type InputSource = 'mic' | 'file' | 'practice';
 
@@ -77,28 +129,10 @@ export const VOICE_WORDS: Record<VoiceLang, Record<number, string>> = {
   },
 };
 
-export const VOICE_LANG_META: Record<
-  VoiceLang,
-  { label: string; flag: string; speechCode: string; voices: { f: string; m: string } }
-> = {
-  it: {
-    label: 'Italiano',
-    flag: 'IT',
-    speechCode: 'it-IT',
-    voices: { f: 'Isabella', m: 'Giuseppe' },
-  },
-  es: {
-    label: 'Español',
-    flag: 'ES',
-    speechCode: 'es-ES',
-    voices: { f: 'Belkys (Cuba)', m: 'Álvaro' },
-  },
-  en: {
-    label: 'English',
-    flag: 'EN',
-    speechCode: 'en-US',
-    voices: { f: 'Ava', m: 'Andrew' },
-  },
+export const LANG_LABELS: Record<VoiceLang, string> = {
+  it: 'Italiano',
+  es: 'Spagnolo / Latino',
+  en: 'Inglese',
 };
 
 export interface EngineSnapshot {
