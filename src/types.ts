@@ -2,7 +2,7 @@ export type CountMode = 'on1' | 'on2' | 'all';
 
 export type VoiceLang = 'it' | 'es' | 'en';
 
-export type VoiceGender = 'f' | 'm';
+export type VoiceGender = 'f' | 'm' | 'custom';
 
 export type InputSource = 'mic' | 'file' | 'practice';
 
@@ -79,7 +79,7 @@ export const VOICE_WORDS: Record<VoiceLang, Record<number, string>> = {
 
 export const VOICE_LANG_META: Record<
   VoiceLang,
-  { label: string; flag: string; speechCode: string; voices: Record<VoiceGender, string> }
+  { label: string; flag: string; speechCode: string; voices: { f: string; m: string } }
 > = {
   it: {
     label: 'Italiano',
@@ -90,8 +90,8 @@ export const VOICE_LANG_META: Record<
   es: {
     label: 'Español',
     flag: 'ES',
-    speechCode: 'es-CU',
-    voices: { f: 'Belkys (Cuba)', m: 'Manuel (Cuba)' },
+    speechCode: 'es-ES',
+    voices: { f: 'Belkys (Cuba)', m: 'Álvaro' },
   },
   en: {
     label: 'English',

@@ -1,17 +1,37 @@
 import { VOICE_LANG_META, VOICE_WORDS, type VoiceGender, type VoiceLang } from '../types';
+import { loadCustomSample, trimAndNormalizeBuffer } from './customVoiceStore';
+
+interface ActiveVoice {
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+  endTime: number;
+}
 
 export class VoiceBank {
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<AudioBuffer | null>>();
+  private activeVoice: ActiveVoice | null = null;
 
   private key(lang: VoiceLang, gender: VoiceGender, beat: number): string {
-    return `${lang}-${gender}-${beat}`;
+    return gender === 'custom' ? `custom-${beat}` : `${lang}-${gender}-${beat}`;
+  }
+
+  invalidateCustomBeat(beat?: number): void {
+    if (beat !== undefined) {
+      this.buffers.delete(`custom-${beat}`);
+    } else {
+      for (let b = 1; b <= 8; b++) this.buffers.delete(`custom-${b}`);
+    }
   }
 
   async preloadVoice(ctx: AudioContext, lang: VoiceLang, gender: VoiceGender): Promise<void> {
     const tasks: Promise<AudioBuffer | null>[] = [];
     for (let beat = 1; beat <= 8; beat++) {
       tasks.push(this.loadSample(ctx, lang, gender, beat));
+      // Also ensure fallback voice is ready if custom voice only recorded some beats
+      if (gender === 'custom') {
+        tasks.push(this.loadSample(ctx, lang, 'f', beat));
+      }
     }
     await Promise.all(tasks);
   }
@@ -31,6 +51,16 @@ export class VoiceBank {
 
     const promise = (async () => {
       try {
+        if (gender === 'custom') {
+          const rawBytes = await loadCustomSample(beat);
+          if (!rawBytes) return null;
+          // Copy buffer because decodeAudioData detaches the ArrayBuffer
+          const decoded = await ctx.decodeAudioData(rawBytes.slice(0));
+          const clean = trimAndNormalizeBuffer(ctx, decoded);
+          this.buffers.set(k, clean);
+          return clean;
+        }
+
         const base = import.meta.env.BASE_URL || './';
         const response = await fetch(`${base}audio/${lang}/${gender}/${beat}.mp3`);
         if (!response.ok) return null;
@@ -50,16 +80,26 @@ export class VoiceBank {
   }
 
   /**
-   * Plays a quick natural voice preview ("Uno" / "One") when switching voice or language.
+   * Plays a quick natural voice preview when switching voice, language, or after recording a custom beat.
    */
-  async previewVoice(ctx: AudioContext, lang: VoiceLang, gender: VoiceGender, volume: number): Promise<void> {
-    await this.loadSample(ctx, lang, gender, 1);
-    this.playBeatVoice(ctx, lang, gender, 1, ctx.currentTime + 0.01, volume, 165, true);
+  async previewVoice(
+    ctx: AudioContext,
+    lang: VoiceLang,
+    gender: VoiceGender,
+    volume: number,
+    beat = 1
+  ): Promise<void> {
+    await this.loadSample(ctx, lang, gender, beat);
+    if (gender === 'custom' && !this.buffers.has(`custom-${beat}`)) {
+      await this.loadSample(ctx, lang, 'f', beat);
+    }
+    this.playBeatVoice(ctx, lang, gender, beat, ctx.currentTime + 0.01, volume, 165, true);
   }
 
   /**
-   * Schedules a studio-mastered spoken beat number with sub-millisecond Web Audio precision.
-   * Returns the effective playback duration in seconds (used for mic self-voice gating).
+   * Schedules a natural, un-pitch-shifted spoken beat number with sub-millisecond Web Audio precision.
+   * NEVER alters pitch (playbackRate is always 1.0) and NEVER chops syllables mid-word;
+   * only smoothly crossfades out a previous tail if the next spoken beat arrives early.
    */
   playBeatVoice(
     ctx: AudioContext,
@@ -68,49 +108,48 @@ export class VoiceBank {
     beat: number,
     when: number,
     volume: number,
-    bpm: number,
+    _bpm: number,
     isAccent: boolean
   ): number {
-    const k = this.key(lang, gender, beat);
-    const buffer = this.buffers.get(k);
-    const beatDur = 60 / Math.max(60, bpm);
+    let buffer = this.buffers.get(this.key(lang, gender, beat));
+    if (!buffer && gender === 'custom') {
+      buffer = this.buffers.get(this.key(lang, 'f', beat));
+    }
 
     if (buffer) {
+      // If a previous spoken word is still ringing when the next word starts, crossfade it out smoothly
+      if (this.activeVoice && this.activeVoice.endTime > when) {
+        try {
+          const prev = this.activeVoice;
+          const fadeAt = Math.max(ctx.currentTime, when - 0.005);
+          prev.gain.gain.cancelScheduledValues(fadeAt);
+          prev.gain.gain.setTargetAtTime(0.0001, fadeAt, 0.008);
+          prev.source.stop(fadeAt + 0.035);
+        } catch {
+          // ignore already ended
+        }
+      }
+
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-
-      // Preserve natural vocal timber as much as possible; only gently tighten at fast tempos
-      const maxAllowedDur = Math.max(0.22, beatDur * 0.94);
-      let playbackRate = 1.0;
-      if (buffer.duration > maxAllowedDur) {
-        playbackRate = Math.min(1.22, buffer.duration / maxAllowedDur);
-      } else if (bpm > 196) {
-        playbackRate = Math.min(1.12, 1 + (bpm - 196) * 0.003);
-      }
-      source.playbackRate.setValueAtTime(playbackRate, when);
-
-      const effectiveDur = Math.min(buffer.duration / playbackRate, beatDur * 0.96);
+      // ALWAYS natural 1.0 playback rate -> zero chipmunk pitch distortion!
+      source.playbackRate.setValueAtTime(1.0, when);
 
       const gain = ctx.createGain();
-      const targetGain = Math.min(1.35, volume * (isAccent ? 1.1 : 0.96));
+      const targetGain = Math.min(1.25, volume * (isAccent ? 1.06 : 0.96));
       gain.gain.setValueAtTime(targetGain, when);
-
-      // Smooth 22ms tail fade so endings never clip or click
-      const fadeStart = when + Math.max(0.06, effectiveDur - 0.022);
-      gain.gain.setValueAtTime(targetGain, fadeStart);
-      gain.gain.linearRampToValueAtTime(0.0001, when + effectiveDur + 0.008);
 
       source.connect(gain);
       gain.connect(ctx.destination);
 
+      const endTime = when + buffer.duration;
       source.start(when);
-      source.stop(when + effectiveDur + 0.015);
-      return effectiveDur;
+      this.activeVoice = { source, gain, endTime };
+      return buffer.duration;
     }
 
-    // Fallback to browser Web Speech API if buffer isn't decoded yet
-    this.speakFallback(lang, beat, volume, bpm);
-    return Math.min(0.28, beatDur * 0.75);
+    this.speakFallback(lang, beat, volume);
+    return 0.28;
   }
 
   /**
@@ -124,7 +163,7 @@ export class VoiceBank {
     const isOne = beat === 1;
     const isFive = beat === 5;
     const baseFreq = isOne ? 2550 : isFive ? 2150 : isAccent ? 1950 : 1450;
-    const clickVol = Math.max(0.04, volume * (isOne ? 0.34 : isFive ? 0.28 : 0.16));
+    const clickVol = Math.max(0.04, volume * (isOne ? 0.32 : isFive ? 0.26 : 0.14));
 
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(baseFreq, when);
@@ -146,7 +185,7 @@ export class VoiceBank {
     osc.stop(when + 0.05);
   }
 
-  private speakFallback(lang: VoiceLang, beat: number, volume: number, bpm: number): void {
+  private speakFallback(lang: VoiceLang, beat: number, volume: number): void {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       const word = VOICE_WORDS[lang][beat];
@@ -155,7 +194,7 @@ export class VoiceBank {
       const utter = new SpeechSynthesisUtterance(word);
       utter.lang = VOICE_LANG_META[lang].speechCode;
       utter.volume = Math.min(1, volume);
-      utter.rate = bpm > 180 ? 1.4 : 1.15;
+      utter.rate = 1.15;
       window.speechSynthesis.speak(utter);
     } catch {
       // Ignore speech fallback errors

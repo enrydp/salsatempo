@@ -19,6 +19,11 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import {
+  clearCustomSamples,
+  listCustomSampleBeats,
+  saveCustomSample,
+} from './audio/customVoiceStore';
 import { SalsaEngine } from './audio/salsaEngine';
 import {
   COUNT_MODES,
@@ -75,8 +80,16 @@ export default function App() {
   const [musicVolume, setMusicVolume] = useState<number>(0.72);
   const [claveEnabled, setClaveEnabled] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [recordedBeats, setRecordedBeats] = useState<number[]>([]);
+  const [recordingBeat, setRecordingBeat] = useState<number | null>(null);
+  const [recordError, setRecordError] = useState<string | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
 
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+
+  useEffect(() => {
+    void listCustomSampleBeats().then(setRecordedBeats);
+  }, []);
 
   useEffect(() => {
     const engine = engineRef.current!;
@@ -147,6 +160,66 @@ export default function App() {
   const handleGenderChange = (gender: VoiceGender) => {
     setVoiceGender(gender);
     void engineRef.current?.setVoiceGender(gender, true);
+  };
+
+  const handleRecordBeat = async (beat: number) => {
+    if (recordingBeat !== null) {
+      recorderRef.current?.stop();
+      return;
+    }
+    setRecordError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setRecordError('Registrazione microfono non supportata su questo browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: BlobPart[] = [];
+      const rec = new MediaRecorder(stream);
+      recorderRef.current = rec;
+      setRecordingBeat(beat);
+
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        recorderRef.current = null;
+        setRecordingBeat(null);
+        try {
+          const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+          const bytes = await blob.arrayBuffer();
+          await saveCustomSample(beat, bytes);
+          const updated = await listCustomSampleBeats();
+          setRecordedBeats(updated);
+          setVoiceGender('custom');
+          void engineRef.current?.setVoiceGender('custom', false);
+          await engineRef.current?.reloadCustomBeat(beat, true);
+        } catch {
+          setRecordError('Errore nel salvataggio della registrazione.');
+        }
+      };
+
+      rec.start();
+      // Auto-stop after 1.1s so the user just taps the number and says "Uno!"
+      window.setTimeout(() => {
+        if (rec.state === 'recording') {
+          rec.stop();
+        }
+      }, 1100);
+    } catch {
+      setRecordingBeat(null);
+      setRecordError('Permesso microfono negato per la registrazione.');
+    }
+  };
+
+  const handleClearCustomVoice = async () => {
+    await clearCustomSamples();
+    engineRef.current?.invalidateAllCustomBeats();
+    setRecordedBeats([]);
+    if (voiceGender === 'custom') {
+      handleGenderChange('m');
+    }
   };
 
   const handleSourceChange = (nextSource: InputSource) => {
@@ -301,7 +374,7 @@ export default function App() {
             ))}
           </div>
 
-          <div className="gender-group" role="group" aria-label="Voce donna o uomo">
+          <div className="gender-group" role="group" aria-label="Scelta voce">
             <button
               type="button"
               className={`gender-btn ${voiceGender === 'f' ? 'active' : ''}`}
@@ -318,6 +391,16 @@ export default function App() {
             >
               M
             </button>
+            {recordedBeats.length > 0 && (
+              <button
+                type="button"
+                className={`gender-btn ${voiceGender === 'custom' ? 'active' : ''}`}
+                onClick={() => handleGenderChange('custom')}
+                title="La mia voce registrata"
+              >
+                Mia
+              </button>
+            )}
           </div>
 
           <button
@@ -389,7 +472,7 @@ export default function App() {
             <span className="dial-hint">
               {snap.isRunning && snap.source === 'mic' && snap.listeningState === 'listening'
                 ? 'Tocca "Segna 1" sul primo battito'
-                : `${langMeta.voices[voiceGender]} · ${modeInfo.shortLabel}`}
+                : `${voiceGender === 'custom' ? 'La mia voce' : langMeta.voices[voiceGender]} · ${modeInfo.shortLabel}`}
             </span>
           </div>
         </div>
@@ -685,10 +768,10 @@ export default function App() {
               </button>
             </div>
 
-            {/* Voice Selection with Studio Mastered Names */}
+            {/* Voice Selection with Natural Rhythmic Voices + Custom Recorder */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <span className="setting-label" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Voce Contatempo ({langMeta.label}) — tocca per ascoltare l&apos;anteprima
+                Voce Contatempo ({langMeta.label}) — tocca per anteprima
               </span>
               <div className="voice-picker-grid">
                 <button
@@ -696,17 +779,70 @@ export default function App() {
                   className={`voice-choice ${voiceGender === 'f' ? 'active' : ''}`}
                   onClick={() => handleGenderChange('f')}
                 >
-                  <span className="voice-choice-title">Voce Donna</span>
-                  <span className="voice-choice-sub">{langMeta.voices.f} · HD</span>
+                  <span className="voice-choice-title">Donna</span>
+                  <span className="voice-choice-sub">{langMeta.voices.f}</span>
                 </button>
                 <button
                   type="button"
                   className={`voice-choice ${voiceGender === 'm' ? 'active' : ''}`}
                   onClick={() => handleGenderChange('m')}
                 >
-                  <span className="voice-choice-title">Voce Uomo</span>
-                  <span className="voice-choice-sub">{langMeta.voices.m} · HD</span>
+                  <span className="voice-choice-title">Uomo</span>
+                  <span className="voice-choice-sub">{langMeta.voices.m}</span>
                 </button>
+                <button
+                  type="button"
+                  className={`voice-choice ${voiceGender === 'custom' ? 'active' : ''}`}
+                  onClick={() => handleGenderChange('custom')}
+                >
+                  <span className="voice-choice-title">La mia</span>
+                  <span className="voice-choice-sub">
+                    {recordedBeats.length > 0 ? `${recordedBeats.length}/8 registrati` : 'Registra qui'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Custom Voice Recorder */}
+            <div className="recorder-box">
+              <div className="recorder-head">
+                <div className="setting-info">
+                  <span className="setting-label" style={{ fontSize: 13 }}>
+                    Registra la tua voce (1–8)
+                  </span>
+                  <span className="setting-desc">
+                    Tocca un numero e pronuncialo subito (1 secondo)
+                  </span>
+                </div>
+                {recordedBeats.length > 0 && (
+                  <button type="button" className="clear-rec-btn" onClick={() => void handleClearCustomVoice()}>
+                    Cancella
+                  </button>
+                )}
+              </div>
+
+              {recordError && (
+                <div style={{ fontSize: 11, color: '#ff8da1' }}>{recordError}</div>
+              )}
+
+              <div className="recorder-grid">
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((b) => {
+                  const isRec = recordingBeat === b;
+                  const hasSample = recordedBeats.includes(b);
+                  return (
+                    <button
+                      key={b}
+                      type="button"
+                      className={`rec-beat-btn ${isRec ? 'recording' : hasSample ? 'recorded' : ''}`}
+                      onClick={() => void handleRecordBeat(b)}
+                    >
+                      <span>{isRec ? '● REC' : b}</span>
+                      <span className="rec-beat-sub">
+                        {isRec ? 'Parla!' : hasSample ? 'Salvato' : VOICE_WORDS[language][b]}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

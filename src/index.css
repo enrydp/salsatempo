@@ -741,8 +741,8 @@ body,
 
 .voice-picker-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
 }
 
 .voice-choice {
@@ -750,7 +750,7 @@ body,
   background: var(--bg-elevated);
   color: var(--text-secondary);
   border-radius: 12px;
-  padding: 9px 10px;
+  padding: 8px 9px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -766,13 +766,86 @@ body,
 }
 
 .voice-choice-title {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .voice-choice-sub {
-  font-size: 11px;
+  font-size: 10px;
   color: var(--text-secondary);
+}
+
+.sheet-panel {
+  max-height: 86dvh;
+  overflow-y: auto;
+}
+
+.recorder-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.recorder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.recorder-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.rec-beat-btn {
+  height: 44px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 800;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  cursor: pointer;
+}
+
+.rec-beat-btn.recorded {
+  border-color: rgba(45, 225, 166, 0.55);
+  background: rgba(45, 225, 166, 0.12);
+  color: #b7ffea;
+}
+
+.rec-beat-btn.recording {
+  border-color: var(--coral);
+  background: rgba(255, 58, 78, 0.25);
+  color: #fff;
+  animation: pulseDot 0.65s infinite ease-in-out;
+}
+
+.rec-beat-sub {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.clear-rec-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 6px;
 }
 
 /* Bottom Action Dock */

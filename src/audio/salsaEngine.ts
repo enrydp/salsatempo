@@ -147,6 +147,20 @@ export class SalsaEngine {
     }
   }
 
+  async reloadCustomBeat(beat: number, preview = true): Promise<void> {
+    this.voiceBank.invalidateCustomBeat(beat);
+    const ctx = await this.ensureAudioContext();
+    if (preview) {
+      await this.voiceBank.previewVoice(ctx, this.language, 'custom', this.voiceVolume, beat);
+    } else {
+      await this.voiceBank.preloadVoice(ctx, this.language, 'custom');
+    }
+  }
+
+  invalidateAllCustomBeats(): void {
+    this.voiceBank.invalidateCustomBeat();
+  }
+
   setCountMode(mode: CountMode): void {
     this.countMode = mode;
     this.emit();
